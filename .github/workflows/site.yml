@@ -25,6 +25,8 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg fetch
       - run: scripts/web.sh --check
+      # The tests below then run on a fresh build.
+      - run: scripts/web.sh
       - run: npm ci
         working-directory: site
       - run: npm test
