@@ -19,7 +19,9 @@ pub struct Style {
 /// The blood over one window: queues what the note does to it, decides when there is nothing left
 /// to simulate, and drives the GPU. Points in, one film cell each.
 pub struct Pane {
-    handle: u64 = 0
+    sim: gore.Sim = gore.Sim {}
+    /// There is no GPU to be had: asking again would only cost time.
+    refused: bool = false
     spatter: gore.Spatter
     heart: gore.Heart
     params: gore.Params
@@ -56,7 +58,7 @@ pub fn Pane.set_style(mut p: Pane, style: gore.Style) {
 /// Opens or resizes the simulation for a window of `w` by `h` points at `scale`. False without a GPU:
 /// the app then runs with no blood.
 pub fn Pane.fit(mut p: Pane, w: f32, h: f32, scale: f32) -> bool needs { gore.Host } {
-    if w < 8.0 || h < 8.0 { return p.handle != 0 }
+    if w < 8.0 || h < 8.0 { return p.sim.open }
     let fit: f32 = std.f32.min(1.0, gore.MAX_CELLS / std.f32.max(w, h))
     let sharp: f32 = std.f32.min(scale, 2.0)
     let cells_w: u32 = (w * fit).to_u32()
@@ -68,10 +70,11 @@ pub fn Pane.fit(mut p: Pane, w: f32, h: f32, scale: f32) -> bool needs { gore.Ho
     p.w = w
     p.h = h
     p.fit = fit
-    if p.handle != 0 && same { return true }
-    if p.handle == 0 {
-        p.handle = gore.Host.open(cells_w, cells_h, tw, th)
-    } else if gore.Host.resize(p.handle, cells_w, cells_h, tw, th) == 0 {
+    if p.sim.open && same { return true }
+    if !p.sim.open {
+        if p.refused { return false }
+        p.refused = !gore.Host.open(mut p.sim, cells_w, cells_h, tw, th)
+    } else if !gore.Host.resize(mut p.sim, cells_w, cells_h, tw, th) {
         p.release()
     }
     p.params.film_w = cells_w.to_f32()
@@ -79,12 +82,11 @@ pub fn Pane.fit(mut p: Pane, w: f32, h: f32, scale: f32) -> bool needs { gore.Ho
     p.params.target_w = tw.to_f32()
     p.params.target_h = th.to_f32()
     p.params.scale = sharp
-    p.handle != 0
+    p.sim.open
 }
 
 pub fn Pane.release(mut p: Pane) needs { gore.Host } {
-    if p.handle != 0 { gore.Host.close(p.handle) }
-    p.handle = 0
+    gore.Host.close(mut p.sim)
     p.params.film_w = 0.0
     p.calm = 1000.0
 }
@@ -194,32 +196,37 @@ pub fn Pane.advance(mut p: Pane, dt: f32) -> gore.Params {
 pub fn Pane.cells(p: Pane) -> (u64, u64, f32) { (p.params.film_w.to_u64(), p.params.film_h.to_u64(), p.fit) }
 
 /// Lays letters under the film: `cover` holds one byte of coverage per cell. Blood clings to them.
-pub fn Pane.write(p: Pane, cover: [u8]) needs { gore.Host } {
-    if p.handle != 0 { let _ = gore.Host.mask(p.handle, cover) }
+pub fn Pane.write(mut p: Pane, cover: [u8]) needs { gore.Host } {
+    let _ = gore.Host.mask(mut p.sim, cover)
 }
 
 /// One frame of `dt` seconds. False when nothing was drawn.
 pub fn Pane.frame(mut p: Pane, dt: f32) -> bool needs { gore.Host } {
-    if p.handle == 0 { return false }
+    if !p.sim.open { return false }
     let step: f32 = std.f32.clamp(dt, 0.001, 0.034)
     let params: gore.Params = p.advance(step)
     if p.spatter.drops.len() > 0 {
-        gore.Host.emit(p.handle, p.spatter.drops)
+        gore.Host.emit(mut p.sim, p.spatter.drops)
         p.spatter.clear()
     }
     // A film with nothing on it needs no flow: only the pulse is drawn.
     let substeps: u32 = if !p.dirty() { 1 } else if step > 0.02 { 8 } else { 5 }
     params.dt = step / substeps.to_f32()
     if !p.dirty() && p.calm < 1000.0 {
-        gore.Host.clear(p.handle)
+        gore.Host.clear(mut p.sim)
         p.calm = 1000.0
     }
-    gore.Host.frame(p.handle, params, substeps) != 0
+    gore.Host.frame(mut p.sim, params, substeps)
 }
 
-/// What went wrong last, for the log.
-pub fn last_error() -> str needs { gore.Host } {
-    let out: [u8; 256] = [0; 256]
-    let n: u64 = gore.Host.error(mut out)
-    std.text.from_utf8_lossy(out[0..if n < 256 { n } else { 256 }])
+/// The picture as a texture for the window, or 0 when it has to be [[read]].
+pub fn Pane.texture(p: Pane) -> u64 needs { gore.Host } { gore.Host.texture(p.sim) }
+
+/// Copies the picture out: four bytes for each pixel of [[target]].
+pub fn Pane.read(mut p: Pane, mut out: Vec<u8>) -> bool needs { gore.Host } { gore.Host.read(mut p.sim, mut out) }
+
+/// What went wrong since the last call, for the log.
+pub fn Pane.problem(mut p: Pane) -> Option<str> {
+    if p.sim.problem == "" { return .None }
+    .Some(std.mem.replace(mut p.sim.problem, ""))
 }

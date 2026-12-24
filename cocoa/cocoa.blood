@@ -1,0 +1,68 @@
+namespace cocoa
+
+/// An Objective-C object, or nil. Nothing counts references by itself: keep what a `new`, `alloc` or
+/// `copy` method answers until [[drop]]; [[keep]] anything else that outlives the [[pooled]] around it.
+@repr(transparent)
+@derive(Copy, Eq)
+pub struct Obj { priv raw: u64 }
+
+/// Messages to nil do nothing and answer nil or 0.
+pub fn nil() -> Obj { Obj { raw: 0 } }
+pub fn Obj.is_nil(o: Obj) -> bool { o.raw == 0 }
+/// The object's address, for an interface that takes a pointer as a number.
+pub fn Obj.address(o: Obj) -> u64 { o.raw }
+
+const UTF8: u64 = 4
+
+@target(os: "macos")
+pub extern service Objc {
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush";
+    fn pool_pop(pool: u64) = "objc_autoreleasePoolPop";
+    fn retain(o: Obj) -> Obj = "objc_retain";
+    fn release(o: Obj) = "objc_release";
+    fn copy_out(@ptr mut to: [u8], from: Obj, n: u64) -> Obj = "memcpy";
+    @objc_class("NSString") fn string_class() -> Obj;
+    @objc("alloc") fn alloc(cls: Obj) -> Obj;
+    @objc("autorelease") fn autorelease(o: Obj) -> Obj;
+    @objc("initWithBytes:length:encoding:") fn init_bytes(s: Obj, @ptr bytes: [u8], n: u64, encoding: u64) -> Obj;
+    @objc("lengthOfBytesUsingEncoding:") fn byte_len(s: Obj, encoding: u64) -> u64;
+    @objc("UTF8String") fn utf8(s: Obj) -> Obj;
+    @objc("localizedDescription") fn description(error: Obj) -> Obj;
+}
+
+pub fn keep(o: Obj) -> Obj needs { Objc } { if o.is_nil() { o } else { Objc.retain(o) } }
+
+pub fn drop(mut o: Obj) needs { Objc } {
+    if !o.is_nil() { Objc.release(o) }
+    o = nil()
+}
+
+/// Runs `f` in an autorelease pool.
+pub fn pooled<R>(f: || -> R) -> R needs { Objc } {
+    let pool = Objc.pool_push()
+    defer Objc.pool_pop(pool)
+    f()
+}
+
+/// An autoreleased NSString.
+pub fn string(s: view str) -> Obj needs { Objc } {
+    let bytes = std.bytes.of_str(s)
+    Objc.autorelease(Objc.init_bytes(Objc.alloc(Objc.string_class()), bytes, bytes.len(), UTF8))
+}
+
+/// What an NSString says; "" for nil.
+pub fn text(s: Obj) -> str needs { Objc } {
+    let n = if s.is_nil() { 0 } else { Objc.byte_len(s, UTF8) }
+    if n == 0 { return "" }
+    std.text.from_utf8_lossy(bytes(Objc.utf8(s), n))
+}
+
+/// Copies `n` bytes from an address Objective-C answered.
+pub fn bytes(from: Obj, n: u64) -> Vec<u8> needs { Objc } {
+    let out: Vec<u8> = Vec.filled(n, 0)
+    if n > 0 && !from.is_nil() { let _ = Objc.copy_out(mut out, from, n) }
+    out
+}
+
+/// What went wrong, from an NSError.
+pub fn why(error: Obj) -> str needs { Objc } { text(Objc.description(error)) }

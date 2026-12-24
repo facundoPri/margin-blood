@@ -1,13 +1,13 @@
 #!/bin/sh
-# Translates gore/native/gore.wgsl to Metal: writes gore/native/gore_metal.h, which gore_mac.m
+# Translates gore/native/gore.wgsl to Metal: writes gore/metal_shader.blood, which gore/metal.blood
 # compiles at launch. Needs naga (cargo install naga-cli --version 31.0.1), or NAGA=path.
-# `scripts/shaders.sh --check` fails when the committed header is stale.
+# `scripts/shaders.sh --check` fails when the committed file is stale.
 set -eu
 cd "$(dirname "$0")/../gore/native"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "${NAGA:-naga}" gore.wgsl "$work/gore.metal" --metal-version 2.4 >/dev/null
-# naga leaves its argument slots as [[user(fake0)]] without a binding map. gore_mac.m binds these:
+# naga leaves its argument slots as [[user(fake0)]] without a binding map. metal.blood binds these:
 #   buffers   P 0, flying/landed 1, level_in/levels 2, level_out 3
 #   textures  film_in/film_tex 0, solid/air_tex 1, film_out/solid_tex 2    sampler 0
 # The buffer-size argument only serves bounds checks, which are off.
@@ -28,13 +28,16 @@ if grep -nE 'fake0|_buffer_sizes' "$work/bound.metal"; then
   exit 1
 fi
 {
-  echo '// Written by scripts/shaders.sh from gore.wgsl. Do not edit.'
-  echo 'static const char GORE_METAL[] ='
-  sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/    "/' -e 's/$/\\n"/' "$work/bound.metal"
-  echo '    ;'
-} >"$work/gore_metal.h"
+  echo '//! Written by scripts/shaders.sh from native/gore.wgsl. Do not edit.'
+  echo
+  echo 'namespace gore'
+  echo
+  printf 'const METAL: str = r#"'
+  cat "$work/bound.metal"
+  echo '"#'
+} >"$work/metal_shader.blood"
 if [ "${1:-}" = --check ]; then
-  cmp "$work/gore_metal.h" gore_metal.h
+  cmp "$work/metal_shader.blood" ../metal_shader.blood
 else
-  cp "$work/gore_metal.h" gore_metal.h
+  cp "$work/metal_shader.blood" ../metal_shader.blood
 fi

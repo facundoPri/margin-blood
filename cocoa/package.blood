@@ -1,0 +1,15 @@
+/// `cocoa`: Objective-C objects as plain handles, for `gore` and `desk` to call Metal and AppKit from
+/// Blood. macOS only: nothing here is reached elsewhere.
+Package {
+    name: "cocoa"
+    caps: []
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "objc_autoreleasePoolPop", "objc_autoreleasePoolPush", "objc_release", "objc_retain", "memcpy",
+            "NSString", "alloc", "initWithBytes:length:encoding:", "autorelease",
+            "lengthOfBytesUsingEncoding:", "UTF8String", "localizedDescription",
+        ]
+        macos: Link { frameworks: ["Foundation"] }
+    } }
+    batches: [Batch { name: "cocoa", include: ["cocoa/*.blood"] }]
+}

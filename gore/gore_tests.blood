@@ -120,14 +120,14 @@ test "still blood when drips are off" {
 }
 
 test "the GPU paints a burst and leaves the rest of the window alone" {
-    provide { gore.Host } {
+    provide { gore.Host.Live, cocoa.Objc, gore.Mtl, gore.Wgpu } {
         let p: gore.Pane = gore.Pane.new(5, gore.Style { heartbeat: false })
         // Without a GPU there is no blood, and nothing else to check.
         if p.fit(160.0, 100.0, 1.0) {
             p.burst(80.0, 40.0, 1.0, 0.0, 0.0)
             for _ in 0..24 { assert p.frame(0.016) }
             let out: Vec<u8> = Vec.filled(160 * 100 * 4, 0)
-            assert gore.Host.read(p.handle, mut out) != 0
+            assert p.read(mut out)
             let red: u64 = 0
             for i in 0..16000 { if out[i * 4 + 3] > 128 && out[i * 4] > out[i * 4 + 1] { red += 1 } }
             assert red > 200 && red < 9000
@@ -136,6 +136,6 @@ test "the GPU paints a burst and leaves the rest of the window alone" {
             assert p.frame(0.016)
             p.release()
         }
-        assert p.handle == 0
+        assert !p.sim.open
     }
 }

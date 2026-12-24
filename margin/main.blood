@@ -54,7 +54,10 @@ struct Stage {
 }
 
 pub fn main() needs { std.os.Libc } {
-    provide { std.sys.Host, notes.FileTimes.Live, ui.WindowHost, ui.MacUnsafeHost, gore.Host, desk.Host } {
+    provide {
+        std.sys.Host, notes.FileTimes.Live, ui.WindowHost, ui.MacUnsafeHost, desk.Host,
+        gore.Host.Live, cocoa.Objc, gore.Mtl, gore.Wgpu,
+    } {
         let args = std.os.args()
         let script: Option<str> = .None
         for i in 0..args.len() {

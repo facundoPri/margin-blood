@@ -4,15 +4,82 @@
 Package {
     name: "gore"
     caps: []
+    deps: [Dep { name: "cocoa", allow_ffi: true }]
     ffi: .Some { value: Ffi {
-        symbols: ["gore_*"]
-        common: Link { include_dirs: ["native"] }
-        macos: Link {
-            c_sources: ["native/gore_mac.m"]
-            c_flags: ["-std=c23", "-fobjc-arc"]
-            frameworks: ["Foundation", "Metal"]
-        }
+        symbols: [
+            "gore_*", "MTLCreateSystemDefaultDevice",
+            "MTLCompileOptions",
+            "MTLRenderPassDescriptor",
+            "MTLRenderPipelineDescriptor",
+            "MTLSamplerDescriptor",
+            "MTLTextureDescriptor",
+            "blitCommandEncoder",
+            "colorAttachments",
+            "commandBuffer",
+            "commit",
+            "computeCommandEncoder",
+            "contents",
+            "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",
+            "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:",
+            "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:",
+            "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",
+            "dispatchThreadgroups:threadsPerThreadgroup:",
+            "drawPrimitives:vertexStart:vertexCount:",
+            "drawPrimitives:vertexStart:vertexCount:instanceCount:",
+            "endEncoding",
+            "error",
+            "fillBuffer:range:value:",
+            "hasUnifiedMemory",
+            "new",
+            "newBufferWithBytes:length:options:",
+            "newBufferWithLength:options:",
+            "newCommandQueue",
+            "newComputePipelineStateWithFunction:error:",
+            "newFunctionWithName:",
+            "newLibraryWithSource:options:error:",
+            "newRenderPipelineStateWithDescriptor:error:",
+            "newSamplerStateWithDescriptor:",
+            "newTextureViewWithPixelFormat:",
+            "newTextureWithDescriptor:",
+            "objectAtIndexedSubscript:",
+            "renderCommandEncoderWithDescriptor:",
+            "renderPassDescriptor",
+            "replaceRegion:mipmapLevel:withBytes:bytesPerRow:",
+            "setBlendingEnabled:",
+            "setBuffer:offset:atIndex:",
+            "setBytes:length:atIndex:",
+            "setClearColor:",
+            "setComputePipelineState:",
+            "setDestinationAlphaBlendFactor:",
+            "setDestinationRGBBlendFactor:",
+            "setFragmentBuffer:offset:atIndex:",
+            "setFragmentBytes:length:atIndex:",
+            "setFragmentFunction:",
+            "setFragmentSamplerState:atIndex:",
+            "setFragmentTexture:atIndex:",
+            "setLanguageVersion:",
+            "setLoadAction:",
+            "setMagFilter:",
+            "setMinFilter:",
+            "setPixelFormat:",
+            "setRenderPipelineState:",
+            "setSourceAlphaBlendFactor:",
+            "setSourceRGBBlendFactor:",
+            "setStorageMode:",
+            "setStoreAction:",
+            "setTexture:",
+            "setTexture:atIndex:",
+            "setUsage:",
+            "setVertexBuffer:offset:atIndex:",
+            "setVertexBytes:length:atIndex:",
+            "setVertexFunction:",
+            "status",
+            "texture2DDescriptorWithPixelFormat:width:height:mipmapped:",
+            "waitUntilCompleted",
+        ]
+        macos: Link { frameworks: ["Foundation", "Metal"] }
         linux: Link {
+            include_dirs: ["native"]
             c_sources: ["native/gore_wgpu.c"]
             c_flags: ["-std=c23", "-I/usr/local/include"]
             libs: ["m", "optional=wgpu_native"]

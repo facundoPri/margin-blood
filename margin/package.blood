@@ -10,6 +10,7 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "buffer" }
         Dep { name: "calc" }
+        Dep { name: "cocoa", allow_ffi: true }
         Dep { name: "desk", allow_ffi: true }
         Dep { name: "gore", allow_ffi: true }
         Dep { name: "image", source: .Blood }

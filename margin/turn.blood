@@ -382,20 +382,22 @@ priv fn Stage.write_letters(mut s: Stage) needs { gore.Host } {
 priv fn Stage.bleed(mut s: Stage, dt: f32, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, ui.MacUnsafeHost, gore.Host } {
     if !s.app.bloody() && !s.app.pane.dirty() { return }
     if !s.app.visible || !s.app.pane.awake() { return }
-    if !s.app.pane.fit(s.app.w, s.app.h, s.app.scale) { return }
+    let there = s.app.pane.fit(s.app.w, s.app.h, s.app.scale)
+    if s.app.pane.problem() is .Some(why) { s.app.say("the blood stopped: $why") }
+    if !there { return }
     s.write_letters()
     if !s.app.pane.frame(dt) { return }
     let (w, h) = s.app.pane.target()
     let .Some(slot) = ui.ExternalSlot.new(1) else { return }
-    let texture = gore.Host.texture(s.app.pane.handle)
+    let texture = s.app.pane.texture()
     let ok = false
     if texture != 0 {
         let _ = r.with_window(.Note, { mut sh => ok = sh.bind_external(slot, .MetalTexture, texture, false) })
     } else {
         let need = w.to_u64() * h.to_u64() * 4
-        // Linux has no shared textures: the picture goes by way of memory.
+        // On Linux, and for the first frame, the picture goes by way of memory.
         if s.pixels.len() != need { s.pixels = std.Vec.filled(need, 0u8) }
-        if gore.Host.read(s.app.pane.handle, mut s.pixels) == 0 { return }
+        if !s.app.pane.read(mut s.pixels) { return }
         let pixels = s.pixels
         let id = s.app.blood ?? ui.ImageId.none()
         let _ = r.with_window(.Note, { mut sh => id = sh.replace_image(id, pixels, w.to_u64(), h.to_u64()) })

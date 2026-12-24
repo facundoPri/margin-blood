@@ -1,6 +1,6 @@
 namespace gore
 
-/// `GoreParams` in native/gore.h and `Params` in native/gore.wgsl, which explains each field.
+/// `Params` in native/gore.wgsl, which explains each field.
 @repr(C)
 @derive(Copy)
 pub struct Params {
@@ -38,7 +38,7 @@ pub struct Params {
     spare_b: f32 = 0.0
 }
 
-/// `GoreDrop` in native/gore.h. Positions are film cells, one per point; `z` is the height off the
+/// `Drop` in native/gore.wgsl. Positions are film cells, one per point; `z` is the height off the
 /// glass, and `state` is 0 dead, 1 flying, 2 landing.
 @repr(C)
 @derive(Copy)
@@ -53,16 +53,150 @@ pub struct Drop {
     state: f32 = 1.0
 }
 
-/// One simulation per handle; 0 is no simulation, and every operation accepts it.
-pub extern service Host {
+/// The simulation behind a window: Metal on macOS, wgpu through native/gore_wgpu.c on Linux.
+pub struct Sim {
+    pub open: bool = false
+    /// Why the last operation that failed did.
+    pub problem: str = ""
+    metal: Metal = Metal {}
+    wgpu: u64 = 0
+}
+
+/// Everything but `open` does nothing to a simulation that is not open.
+pub service Host {
+    /// Opens a simulation of `w` by `h` film cells drawn into `tw` by `th` pixels.
+    fn open(mut s: Sim, w: u32, h: u32, tw: u32, th: u32) -> bool;
+    fn close(mut s: Sim);
+    /// Resizes, keeping the film where it is (top left).
+    fn resize(mut s: Sim, w: u32, h: u32, tw: u32, th: u32) -> bool;
+    /// Queues droplets for the next frame.
+    fn emit(mut s: Sim, drops: [Drop]);
+    /// Replaces the letters: a byte of coverage per film cell.
+    fn mask(mut s: Sim, cover: [u8]) -> bool;
+    /// Empties the film, the pool and the air.
+    fn clear(mut s: Sim);
+    /// Runs `substeps` of the film and draws the result.
+    fn frame(mut s: Sim, params: Params, substeps: u32) -> bool;
+    /// The newest finished picture as an `id<MTLTexture>` in sRGB with straight alpha, or 0.
+    fn texture(s: Sim) -> u64;
+    /// Copies the picture out as `tw * th` RGBA8 texels, sRGB with straight alpha. Waits for the GPU.
+    fn read(mut s: Sim, mut out: Vec<u8>) -> bool;
+}
+
+/// native/gore_wgpu.c, for development and tests.
+@target(os: "linux")
+pub extern service Wgpu {
     fn open(w: u32, h: u32, tw: u32, th: u32) -> u64 = "gore_open";
     fn close(handle: u64) = "gore_close";
     fn resize(handle: u64, w: u32, h: u32, tw: u32, th: u32) -> u64 = "gore_resize";
-    fn emit(handle: u64, drops: [gore.Drop]) = "gore_emit";
+    fn emit(handle: u64, drops: [Drop]) = "gore_emit";
     fn mask(handle: u64, mask: [u8]) -> u64 = "gore_mask";
     fn clear(handle: u64) = "gore_clear";
-    fn frame(handle: u64, params: gore.Params, substeps: u32) -> u64 = "gore_frame";
-    fn texture(handle: u64) -> u64 = "gore_texture";
+    fn frame(handle: u64, params: Params, substeps: u32) -> u64 = "gore_frame";
     fn read(handle: u64, mut out: [u8]) -> u64 = "gore_read";
     fn error(mut out: [u8]) -> u64 = "gore_error";
+}
+
+const SMALLEST: u32 = 8
+const LARGEST: u32 = 4096
+
+fn size_ok(w: u32, h: u32, tw: u32, th: u32) -> bool {
+    let sides: [u32; 4] = [w, h, tw, th]
+    for side in sides { if side < SMALLEST || side > LARGEST { return false } }
+    true
+}
+
+pub layer Host.Live: Host needs { cocoa.Objc, Mtl, Wgpu } {
+    fn open(mut s: Sim, w: u32, h: u32, tw: u32, th: u32) -> bool {
+        if !size_ok(w, h, tw, th) { return false }
+        if std.os.target() is .MacOs {
+            let problem = cocoa.pooled({ => s.metal.open(w.to_u64(), h.to_u64(), tw.to_u64(), th.to_u64()) })
+            if problem is .Some(why) {
+                s.problem = why
+                cocoa.pooled({ => s.metal.close() })
+                return false
+            }
+            s.open = true
+        }
+        if std.os.target() is .Linux {
+            s.wgpu = Wgpu.open(w, h, tw, th)
+            s.open = s.wgpu != 0
+            if !s.open {
+                let out: [u8; 256] = [0; 256]
+                let n = Wgpu.error(mut out)
+                s.problem = std.text.from_utf8_lossy(out[0..std.num.min(n, 256)])
+            }
+        }
+        s.open
+    }
+
+    fn close(mut s: Sim) {
+        if !s.open { return }
+        if std.os.target() is .MacOs { cocoa.pooled({ => s.metal.close() }) }
+        if std.os.target() is .Linux { Wgpu.close(s.wgpu) }
+        s.open = false
+    }
+
+    fn resize(mut s: Sim, w: u32, h: u32, tw: u32, th: u32) -> bool {
+        if !s.open || !size_ok(w, h, tw, th) { return false }
+        if std.os.target() is .MacOs {
+            return cocoa.pooled({ => s.metal.resize(w.to_u64(), h.to_u64(), tw.to_u64(), th.to_u64()) })
+        }
+        if std.os.target() is .Linux { return Wgpu.resize(s.wgpu, w, h, tw, th) != 0 }
+        false
+    }
+
+    fn emit(mut s: Sim, drops: [Drop]) {
+        if !s.open { return }
+        if std.os.target() is .MacOs { for d in drops { s.metal.pending.push(d) } }
+        if std.os.target() is .Linux { Wgpu.emit(s.wgpu, drops) }
+    }
+
+    fn mask(mut s: Sim, cover: [u8]) -> bool {
+        if !s.open { return false }
+        if std.os.target() is .MacOs {
+            if cover.len != s.metal.sized.w * s.metal.sized.h { return false }
+            s.metal.letters.clear()
+            s.metal.letters.push_bytes(cover)
+            return true
+        }
+        if std.os.target() is .Linux { return Wgpu.mask(s.wgpu, cover) != 0 }
+        false
+    }
+
+    fn clear(mut s: Sim) {
+        if !s.open { return }
+        if std.os.target() is .MacOs { cocoa.pooled({ => s.metal.clear() }) }
+        if std.os.target() is .Linux { Wgpu.clear(s.wgpu) }
+    }
+
+    fn frame(mut s: Sim, params: Params, substeps: u32) -> bool {
+        if !s.open { return false }
+        if std.os.target() is .MacOs {
+            if cocoa.pooled({ => s.metal.problem() }) is .Some(why) { s.problem = why }
+            return cocoa.pooled({ => s.metal.frame(params, substeps) })
+        }
+        if std.os.target() is .Linux { return Wgpu.frame(s.wgpu, params, substeps) != 0 }
+        false
+    }
+
+    fn texture(s: Sim) -> u64 {
+        if !s.open { return 0 }
+        if std.os.target() is .MacOs { return s.metal.ready().address() }
+        0
+    }
+
+    fn read(mut s: Sim, mut out: Vec<u8>) -> bool {
+        if !s.open { return false }
+        if std.os.target() is .MacOs {
+            let picture = cocoa.pooled({ => s.metal.read() })
+            if picture is .Some(p) && p.len() == out.len() {
+                out = p
+                return true
+            }
+            return false
+        }
+        if std.os.target() is .Linux { return Wgpu.read(s.wgpu, mut out) != 0 }
+        false
+    }
 }
