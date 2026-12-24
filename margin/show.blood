@@ -15,6 +15,15 @@ pub fn App.settle(mut a: App) needs { Ink } {
     if a.leaving is .Some(l) && a.open_at(l.note) is .Some(o) && o != i { a.fit_editor(o) }
 }
 
+/// What the paper took from the blood.
+@derive(Copy, Eq)
+struct Drawn {
+    bpm: Option<u32>
+    blood: Option<ui.ImageId>
+}
+
+priv fn App.taken(a: App) -> Drawn { Drawn { bpm: a.bpm(), blood: if a.bloody() && a.pane.awake() { a.blood } else { .None } } }
+
 priv fn App.fit_editor(mut a: App, i: u64) needs { Ink } {
     let view = ui.Rect.new(0.0, 0.0, a.w, a.h)
     let turned = a.open[i].editor.view != view || a.open[i].editor.scale != a.scale
@@ -33,6 +42,14 @@ pub fn App.paint(mut a: App) needs { Ink } {
     let p = std.mem.replace(mut a.paper, Paper {})
     a.paint_note(mut p)
     a.paper = p
+    a.drawn = .Some(a.taken())
+}
+
+/// Whether the paper still shows the note as it is, but for the heart's trace. `App.gliding` and
+/// `App.next_change` answer for what moves by itself.
+pub fn App.fresh(a: App) -> bool {
+    a.panel is .None && a.asks.is_empty() && !a.gliding()
+        && a.drawn == .Some(a.taken())
 }
 
 /// How far the notes are shifted, in points: (the one leaving, the current one).
@@ -102,7 +119,6 @@ priv fn App.paint_photos(a: App, mut p: Paper, i: u64) {
 priv fn App.bar(a: App) -> Bar {
     let e: view Editor = a.open[a.here()].editor
     let title = notes.title_of(e.text())
-    let beating = a.bloody() && a.settings.blood.heartbeat && a.pane.heart.beating()
     let pressed: Option<Target> = if a.carry is .Press { target } { .Some(target) } else { .None }
     Bar {
         title: if title.trim() == "" { "Untitled" } else { title }
@@ -117,9 +133,14 @@ priv fn App.bar(a: App) -> Bar {
         format: format_of(e.format())
         menu: if a.panel == .Some(Win.Menu) { .Some(a.menu) } else { .None }
         words: prefs.words_label(e.text().to_owned())
-        bpm: if beating { .Some(a.pane.heart.bpm.to_u32()) } else { .None }
+        bpm: a.bpm()
         phase: a.pane.heart.phase
     }
+}
+
+/// The pulse the pill shows, while there is one.
+pub fn App.bpm(a: App) -> Option<u32> {
+    if a.bloody() && a.settings.blood.heartbeat && a.pane.heart.beating() { .Some(a.pane.heart.bpm.to_u32()) } else { .None }
 }
 
 /// The editor's format state as the bar's.

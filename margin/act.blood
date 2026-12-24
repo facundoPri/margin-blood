@@ -618,6 +618,7 @@ pub fn App.next_change(a: App) -> f32 {
     if a.settings_in is .Some(s) { next = std.f32.min(next, std.f32.max(s, 0.0)) }
     if a.save_in is .Some(s) { next = std.f32.min(next, std.f32.max(s, 0.0)) }
     if a.bloody() && a.bleed > 0.0 { next = std.f32.min(next, std.f32.max(a.next_drip, 0.0)) }
+    if a.swipe.has_fired() && a.wheel_idle <= GESTURE_GAP_S { next = std.f32.min(next, GESTURE_GAP_S - a.wheel_idle) }
     if a.hover.target is .Some(_) && a.rested < TIP_DELAY { next = std.f32.min(next, TIP_DELAY - a.rested) }
     std.f32.max(next, 0.004)
 }

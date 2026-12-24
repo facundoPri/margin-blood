@@ -38,6 +38,8 @@ pub struct Pane {
     slosh: f32 = 0.0
     /// Pointer speed left over, so a smear trails off instead of stopping dead.
     push_x: f32 = 0.0
+    /// The film was last run empty: until something is spilled there is nothing to run.
+    still: bool = false
     push_y: f32 = 0.0
 }
 
@@ -82,6 +84,7 @@ pub fn Pane.fit(mut p: Pane, w: f32, h: f32, scale: f32) -> bool needs { gore.Ho
     p.params.target_w = tw.to_f32()
     p.params.target_h = th.to_f32()
     p.params.scale = sharp
+    p.still = false
     p.sim.open
 }
 
@@ -145,9 +148,12 @@ pub fn Pane.shake(mut p: Pane, dx: f32) { p.slosh = std.f32.clamp(p.slosh - dx *
 /// Whether there is blood on the glass, wet or dry.
 pub fn Pane.dirty(p: Pane) -> bool { p.calm < gore.WET_SECONDS + gore.FADE_SECONDS }
 
+/// Whether something runs, spreads or shakes, rather than only the pulse.
+pub fn Pane.flowing(p: Pane) -> bool { p.dirty() || p.shock > 0.004 || p.wipe >= 0.0 }
+
 /// Whether the next frame would differ from the last. An idle pane costs no GPU and no wakeups.
 pub fn Pane.awake(p: Pane) -> bool {
-    p.dirty() || p.shock > 0.004 || p.wipe >= 0.0 || (p.style.heartbeat && p.heart.beating())
+    p.flowing() || (p.style.heartbeat && p.heart.beating())
 }
 
 /// Advances everything the CPU keeps by `dt` seconds and returns this frame's parameters.
@@ -204,6 +210,7 @@ pub fn Pane.write(mut p: Pane, cover: [u8]) needs { gore.Host } {
 @derive(Copy)
 pub struct Step {
     params: gore.Params
+    /// How often to run the film; 0 when only the pulse is to be drawn.
     substeps: u32
     /// The last stain faded: empty the film first.
     clear: bool
@@ -213,9 +220,9 @@ pub struct Step {
 pub fn Pane.step(mut p: Pane, dt: f32) -> gore.Step {
     let step: f32 = std.f32.clamp(dt, 0.001, 0.034)
     let params: gore.Params = p.advance(step)
-    // A film with nothing on it needs no flow: only the pulse is drawn.
-    let substeps: u32 = if !p.dirty() { 1 } else if step > 0.02 { 8 } else { 5 }
-    params.dt = step / substeps.to_f32()
+    let substeps: u32 = if p.dirty() { if step > 0.02 { 8 } else { 5 } } else if p.still { 0 } else { 1 }
+    p.still = !p.dirty()
+    params.dt = step / std.num.max(substeps, 1).to_f32()
     let clear: bool = !p.dirty() && p.calm < 1000.0
     if clear { p.calm = 1000.0 }
     gore.Step { params, substeps, clear }

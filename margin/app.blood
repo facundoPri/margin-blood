@@ -99,6 +99,8 @@ pub struct App {
     pub was: Skin
     pub worn: f32 = 1.0
     pub paper: Paper = Paper {}
+    /// What `paper` was last drawn with.
+    pub drawn: Option<Drawn> = .None
     pub sheet: Paper = Paper {}
     pub w: f32 = 720.0
     pub h: f32 = 440.0

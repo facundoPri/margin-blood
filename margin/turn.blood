@@ -5,26 +5,49 @@ namespace margin
 /// A frame at 120 Hz.
 priv const FRAME_NS: u64 = 8_000_000
 
+/// A frame at 60 Hz: plenty for a pulse on clean glass.
+priv const PULSE_NS: u64 = 16_000_000
+
 /// Handles what came in, moves time on, and draws what is next.
+///
+/// Three depths of work: nothing when the loop woke up for something of its own; only the blood
+/// and the heart's trace while the note stands still; everything when something happened to it.
 fn Stage.turn(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs {
     ui.WindowHost, ui.MacUnsafeHost, gore.Host, desk.Host, notes.FileTimes,
     std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio,
 } {
     let now = if s.staged { s.clock.last + FRAME_NS * 2 } else { r.now_ns() }
-    let dt = if s.clock.last == 0 { 0.0 } else { since(s.clock.last, now) }
-    s.clock.last = now
-    s.measure_windows(r)
+    let stirred = s.measure_windows(r) || s.left_unseen(r) || s.app.panel is .Some(_)
     let inbox = std.mem.replace(mut s.inbox, [])
     for m in move inbox {
         match move m {
-            .Input { win, ev } => s.take(win, ev)
-            .Closed { win } => if win == .Note { s.app.hide() } else { s.app.close_panel() }
+            .Input { win, ev } => {
+                s.take(win, ev)
+                stirred = true
+            }
+            .Closed { win } => {
+                if win == .Note { s.app.hide() } else { s.app.close_panel() }
+                stirred = true
+            }
             _ => {}
         }
     }
-    while desk.Host.next(mut s.desk) is .Some(ev) { s.heed(ev, mut r) }
-    s.play(dt, mut r)
+    while desk.Host.next(mut s.desk) is .Some(ev) {
+        s.heed(ev, mut r)
+        stirred = true
+    }
+    if !stirred && now < s.clock.due { return }
+    let dt = if s.clock.last == 0 { 0.0 } else { since(s.clock.last, now) }
+    s.clock.last = now
+    if s.play(dt, mut r) { stirred = true }
     s.app.tick(dt)
+    if !stirred && now < s.clock.fresh && s.focus is .None && s.app.fresh() {
+        s.app.paper.retrace(s.app.pane.heart.phase)
+        s.bleed(dt, mut r)
+        r.invalidate(.Note)
+        s.clock.due = std.num.min(now + s.pace(), s.clock.fresh)
+        return
+    }
     s.serve(mut r)
     let host = r.window_handle(.Note)
     if host != 0 {
@@ -44,8 +67,17 @@ fn Stage.turn(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs {
     r.invalidate_all()
     for line in s.app.log { std.sys.Stdio.eprintln("margin: $line") }
     s.app.log.clear()
-    let busy = s.staged || s.app.gliding() || (s.app.visible && s.app.bloody() && s.app.pane.awake()) || s.focus is .Some(_)
-    s.clock.due = now + (if busy { FRAME_NS } else if s.app.visible { (s.app.next_change().to_f64() * 1e9).to_u64() } else { 60_000_000_000 })
+    let next = if s.app.visible { (s.app.next_change().to_f64() * 1e9).to_u64() } else { 60_000_000_000 }
+    s.clock.fresh = now + next
+    s.clock.due = now + std.num.min(next, s.pace())
+}
+
+/// Nanoseconds to the next frame.
+priv fn Stage.pace(s: Stage) -> u64 {
+    let a: view App = s.app
+    if s.staged || a.gliding() || !a.asks.is_empty() || s.focus is .Some(_) || a.panel != s.placed { return FRAME_NS }
+    if !a.visible || !a.bloody() || !a.pane.awake() { return 60_000_000_000 }
+    if a.pane.flowing() { FRAME_NS } else { PULSE_NS }
 }
 
 fn Stage.look(mut s: Stage) needs { desk.Host } {
@@ -59,14 +91,23 @@ fn Stage.look(mut s: Stage) needs { desk.Host } {
     s.app.dress()
 }
 
-/// Reads the note window's size, scale and focus.
-priv fn Stage.measure_windows(mut s: Stage, r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+/// AppKit does not always say that the pointer left.
+priv fn Stage.left_unseen(mut s: Stage, r: ui.app.Runner<Win, Msg>) -> bool needs { desk.Host } {
+    if s.staged || !s.app.inside || !(s.app.carry is .None) || !desk.Host.pointer_left(r.window_handle(.Note)) { return false }
+    s.app.left()
+    true
+}
+
+/// Reads the note window's size, scale and focus. True when one changed.
+priv fn Stage.measure_windows(mut s: Stage, r: ui.app.Runner<Win, Msg>) -> bool needs { ui.WindowHost } {
+    let was = (s.app.w, s.app.h, s.app.scale, s.app.focused)
     if r.window(.Note) is .Some(info) && info.w > 0.0 {
         s.app.w = info.w
         s.app.h = info.h
         s.app.scale = info.scale
         s.app.focused = s.staged || info.focused
     }
+    was != (s.app.w, s.app.h, s.app.scale, s.app.focused)
 }
 
 /// An event of a window, to the part of the app it is for.
@@ -231,8 +272,6 @@ priv fn Stage.furnish(mut s: Stage, r: ui.app.Runner<Win, Msg>) needs { ui.Windo
         s.glazed_panel = r.window_handle(win)
         s.glaze(s.glazed_panel, s.app.panel_radius())
     }
-    // AppKit does not always say that the pointer left.
-    if s.app.inside && desk.Host.pointer_left(host) && s.app.carry is .None { s.app.left() }
     s.follow_focus(r)
 }
 
@@ -420,16 +459,16 @@ priv fn Stage.load_photos(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { 
     }
 }
 
-/// Plays the script's next lines.
-priv fn Stage.play(mut s: Stage, dt: f32, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, notes.FileTimes, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
-    if !s.staged { return }
+/// Plays the script's next line, if it is time for it.
+priv fn Stage.play(mut s: Stage, dt: f32, mut r: ui.app.Runner<Win, Msg>) -> bool needs { ui.WindowHost, notes.FileTimes, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    if !s.staged { return false }
     s.rest -= dt
-    if s.rest > 0.0 || s.focus is .Some(_) { return }
+    if s.rest > 0.0 || s.focus is .Some(_) { return false }
     if s.cue >= s.cues.len() {
         // The last picture is written with the next frame.
         s.quit = s.cue > s.cues.len()
         s.cue += 1
-        return
+        return true
     }
     let cue = s.cues[s.cue].clone()
     s.cue += 1
@@ -439,9 +478,7 @@ priv fn Stage.play(mut s: Stage, dt: f32, mut r: ui.app.Runner<Win, Msg>) needs 
         .Size { w, h } => s.resize(r.window_handle(.Note), w, h, false)
         .Type { text } => {
             // Letter by letter, as typed.
-            if text.is_empty() {
-                return
-            }
+            if text.is_empty() { return true }
             if text.len() > text.decode_char(0).len {
                 let first = text.decode_char(0).len
                 s.app.typed(win, text[0..first].clone())
@@ -462,4 +499,5 @@ priv fn Stage.play(mut s: Stage, dt: f32, mut r: ui.app.Runner<Win, Msg>) needs 
             if ui.WindowHost.screenshot(host, std.bytes.of_str(path)) == 0 { std.sys.Stdio.eprintln("margin: no picture for $path") }
         }
     }
+    true
 }

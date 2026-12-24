@@ -411,10 +411,8 @@ fn Metal.paint(m: Metal, c: cocoa.Obj, texture: cocoa.Obj, load: u64, pipe: u64,
     Mtl.end(r)
 }
 
-/// Moves the film on by `substeps` and draws the result into the next target.
-fn Metal.frame(mut m: Metal, drops: [Drop], letters: [u8], params: Params, substeps: u32) needs { cocoa.Objc, Mtl } {
-    let c = Mtl.commands(m.queue)
-    m.upload(c, drops, letters)
+/// Moves the droplets, the film and the pool on.
+fn Metal.run(mut m: Metal, c: cocoa.Obj, params: Params, substeps: u32) needs { Mtl } {
     let k = Mtl.compute(c)
     Mtl.use_compute(k, m.kernels[0])
     Mtl.set_params(k, params, PARAMS_BYTES, 0)
@@ -440,6 +438,13 @@ fn Metal.frame(mut m: Metal, drops: [Drop], letters: [u8], params: Params, subst
     }
     Mtl.end(k)
     m.paint(c, m.sized.air, CLEAR, AIR, params)
+}
+
+/// Moves the film on by `substeps` and draws the result into the next target.
+fn Metal.frame(mut m: Metal, drops: [Drop], letters: [u8], params: Params, substeps: u32) needs { cocoa.Objc, Mtl } {
+    let c = Mtl.commands(m.queue)
+    m.upload(c, drops, letters)
+    if substeps > 0 { m.run(c, params, substeps) }
     let turn = m.sized.turn
     m.paint(c, m.sized.target[turn], CLEAR, SHADE, params)
     Mtl.commit(c)

@@ -328,11 +328,8 @@ static void quads(Gore *g, WGPUCommandEncoder e, WGPUTextureView v, WGPULoadOp l
     wgpuRenderPassEncoderRelease(r);
 }
 
-uint64_t gore_frame(uint64_t handle, const GoreParams *params, uint32_t substeps) {
-    Gore *g = (Gore *)(uintptr_t)handle;
-    if (!g || g->broken || !params) return 0;
-    wgpuQueueWriteBuffer(g->queue, g->params, 0, params, sizeof *params);
-    WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(g->device, NULL);
+/* Moves the droplets, the film and the pool on. */
+static void run(Gore *g, WGPUCommandEncoder e, uint32_t substeps) {
     WGPUComputePassEncoder c = wgpuCommandEncoderBeginComputePass(e, NULL);
     compute(g, c, P_DROPS, DROPS, GORE_DROPS / 64, 1);
     wgpuComputePassEncoderEnd(c);
@@ -347,6 +344,14 @@ uint64_t gore_frame(uint64_t handle, const GoreParams *params, uint32_t substeps
     wgpuComputePassEncoderEnd(c);
     wgpuComputePassEncoderRelease(c);
     quads(g, e, g->air_v, WGPULoadOp_Clear, P_AIR, AIR, 6, GORE_DROPS);
+}
+
+uint64_t gore_frame(uint64_t handle, const GoreParams *params, uint32_t substeps) {
+    Gore *g = (Gore *)(uintptr_t)handle;
+    if (!g || g->broken || !params) return 0;
+    wgpuQueueWriteBuffer(g->queue, g->params, 0, params, sizeof *params);
+    WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(g->device, NULL);
+    if (substeps) run(g, e, substeps);
     quads(g, e, g->target_v, WGPULoadOp_Clear, P_SHADE, SHADE_A + (int)g->at, 3, 1);
     submit(g, e);
     return !g->broken;

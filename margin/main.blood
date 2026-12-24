@@ -8,6 +8,8 @@ struct Clockwork {
     last: u64 = 0
     /// When the next frame or timer is due.
     due: u64 = 0
+    /// Until when the note looks as it was last drawn, if nothing happens to it.
+    fresh: u64 = 0
 }
 
 /// What the blood's idea of the letters was made from.

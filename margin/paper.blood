@@ -53,6 +53,14 @@ struct Hit {
     target: Target
 }
 
+/// The heart's trace: the one mark that moves while everything else stands still.
+@derive(Copy)
+priv struct Trace {
+    plane: u64
+    at: ui.Rect
+    ink: ui.Color
+}
+
 pub struct Paper {
     pub w: f32 = 0.0
     pub h: f32 = 0.0
@@ -63,6 +71,11 @@ pub struct Paper {
     /// Moves the planes started from now on, and their targets.
     pub shift: f32 = 0.0
     hits: Vec<Hit> = []
+    trace: Option<Trace> = .None
+    /// Counts the times it was wiped, to tell what is on it from what was.
+    drawn: u64 = 0
+    /// Where in the beat the trace is.
+    phase: f32 = 0.0
 }
 
 /// Wipes the paper for a window `w` by `h`, keeping its memory.
@@ -75,6 +88,8 @@ pub fn Paper.begin(mut p: Paper, w: f32, h: f32) {
     p.used = 1
     p.letters = ""
     p.hits.clear()
+    p.trace = .None
+    p.drawn += 1
 }
 
 priv fn Plane.reset(mut p: Plane, clip: Option<ui.Rect>) {
@@ -144,6 +159,35 @@ pub fn Paper.curve(mut p: Paper, a: (f32, f32), c: (f32, f32), b: (f32, f32), wi
         width
         ink
     })
+}
+
+/// The heart's trace in `at`, on a plane of its own.
+pub fn Paper.beat(mut p: Paper, at: ui.Rect, phase: f32, ink: ui.Color) {
+    p.plane()
+    p.trace = .Some(Trace { plane: p.used - 1, at, ink })
+    p.retrace(phase)
+    p.plane()
+}
+
+/// Draws the trace again for `phase`, leaving the rest of the paper as it is.
+pub fn Paper.retrace(mut p: Paper, phase: f32) {
+    let .Some(t) = p.trace else { return }
+    p.phase = phase
+    p.planes[t.plane].strokes.clear()
+    let steps: u64 = 24
+    let last = ui.canvas.Pt.new(t.at.x, t.at.y + t.at.h / 2.0)
+    // It runs right to left.
+    for i in 0..steps + 1 {
+        let along = i.to_f32() / steps.to_f32()
+        let beat = phase + along * 1.6 - 1.6
+        let y = t.at.y + t.at.h * (0.62 - 0.52 * gore.ecg(beat - std.f32.floor(beat)))
+        let here = ui.canvas.Pt.new(t.at.x + along * t.at.w, y)
+        if i > 0 {
+            let c = ui.canvas.Pt.new((last.x + here.x) / 2.0, (last.y + here.y) / 2.0)
+            p.planes[t.plane].strokes.push(Stroke { a: last, c, b: here, width: 1.2, ink: ui.Color.scale_alpha(t.ink, 0.15 + 0.85 * along) })
+        }
+        last = here
+    }
 }
 
 /// `icon` in a square of `side` points with its corner at (`x`, `y`).
@@ -218,8 +262,25 @@ pub fn Paper.show<Msg: std.Clone>(p: Paper, mut v: ui.View<Msg>, corner: f32, op
     let whole = ui.Box { style: sheet, w: .Fill, h: .Fill }
     v.stack("paper", whole, { mut v =>
         if v.is_probe { return }
-        for i in 0..p.used { p.show_plane(mut v, i) }
+        for i in 0..p.used {
+            // The blood's picture changes under the same name: never from memory.
+            if !p.planes[i].pictures.is_empty() {
+                p.show_plane(mut v, i)
+                continue
+            }
+            // A plane that was not drawn again is taken as it was laid out last.
+            if v.begin_memo_prefixed("kept", i, p.stamp(i)) is .Some(group) {
+                p.show_plane(mut v, i)
+                v.end_memo(move group)
+            }
+        }
     })
+}
+
+/// Tells what plane `i` shows now from what it showed before.
+priv fn Paper.stamp(p: Paper, i: u64) -> u64 {
+    let moving = p.trace is .Some(t) && t.plane == i
+    ui.stamp_mix(p.drawn, if moving { p.phase.to_bits().to_u64() + 1 } else { 0 })
 }
 
 priv fn Paper.show_plane<Msg>(p: Paper, mut v: ui.View<Msg>, i: u64) {

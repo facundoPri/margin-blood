@@ -176,7 +176,7 @@ pub fn Bar.paint_pill(b: Bar, mut p: Paper, skin: Skin) needs { Ink } {
         p.fill(ui.Rect.new(x + 2.0, pill.y + (bh - 16.0) / 2.0, 1.0, 16.0), skin.hairline)
         x += 5.0 + gap + 6.0
         if trace > 0.0 {
-            paint_trace(mut p, ui.Rect.new(x, pill.y + 6.0, trace - 6.0, bh - 12.0), b.phase, skin.result)
+            p.beat(ui.Rect.new(x, pill.y + 6.0, trace - 6.0, bh - 12.0), b.phase, skin.result)
             x += trace
         }
         p.text(ui.Rect.new(x, pill.y, words + 40.0, bh), label, prefs.FORMAT_META_TEXT, skin.pill_meta)
@@ -190,20 +190,6 @@ pub fn Bar.paint_pill(b: Bar, mut p: Paper, skin: Skin) needs { Ink } {
     p.fill(cross, b.wash(skin, hide, false), 6.0)
     p.icon_in(.X, cross, prefs.FORMAT_ICON, skin.format_icon)
     p.hit(corner, hide)
-}
-
-/// The heart's trace, running right to left.
-priv fn paint_trace(mut p: Paper, at: ui.Rect, phase: f32, ink: ui.Color) {
-    let steps: u64 = 24
-    let last = (at.x, at.y + at.h / 2.0)
-    for i in 0..steps + 1 {
-        let t = i.to_f32() / steps.to_f32()
-        let beat = phase + t * 1.6 - 1.6
-        let y = at.y + at.h * (0.62 - 0.52 * gore.ecg(beat - std.f32.floor(beat)))
-        let here = (at.x + t * at.w, y)
-        if i > 0 { p.stroke(last, here, 1.2, ui.Color.scale_alpha(ink, 0.15 + 0.85 * t)) }
-        last = here
-    }
 }
 
 priv fn Bar.menu_active(b: Bar, menu: prefs.Menu) -> bool {

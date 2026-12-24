@@ -174,7 +174,7 @@ pub fn step(mut g: Glass, dt: f32, mut params: gore.Params) -> u32 {
     let next = p.step(dt)
     params = next.params
     g.keep(p)
-    next.substeps + if next.clear { 256 } else { 0 }
+    std.num.max(next.substeps, 1) + if next.clear { 256 } else { 0 }
 }
 
 @export("web_bpm")
