@@ -272,11 +272,24 @@ priv fn Stage.place_caret(s: Stage, r: ui.app.Runner<Win, Msg>) needs { ui.Windo
     let _ = ui.WindowHost.set_ime_cursor(r.window_handle(.Note), cursor)
 }
 
+/// Tells the blood where the letters are, when they moved.
+priv fn Stage.write_letters(mut s: Stage) needs { gore.Host } {
+    let e: view Editor = s.app.open[s.app.here()].editor
+    let (w, h, fit) = s.app.pane.cells()
+    let now = Letters { version: e.buf.version(), scroll: e.scroll, w, h, height: e.doc.height }
+    if now == s.letters && s.app.leaving is .None { return }
+    s.letters = now
+    s.cover = std.Vec.filled(w * h, 0u8)
+    e.cover(mut s.cover, w, h, fit)
+    s.app.pane.write(s.cover)
+}
+
 /// Moves the blood on and hands its picture to the window.
 priv fn Stage.bleed(mut s: Stage, dt: f32, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, ui.MacUnsafeHost, gore.Host } {
     if !s.app.bloody() && !s.app.pane.dirty() { return }
     if !s.app.visible || !s.app.pane.awake() { return }
     if !s.app.pane.fit(s.app.w, s.app.h, s.app.scale) { return }
+    s.write_letters()
     if !s.app.pane.frame(dt) { return }
     let (w, h) = s.app.pane.target()
     let .Some(slot) = ui.ExternalSlot.new(1) else { return }
@@ -286,10 +299,14 @@ priv fn Stage.bleed(mut s: Stage, dt: f32, mut r: ui.app.Runner<Win, Msg>) needs
         let _ = r.with_window(.Note, { mut sh => ok = sh.bind_external(slot, .MetalTexture, texture, false) })
     } else {
         let need = w.to_u64() * h.to_u64() * 4
+        // Linux has no shared textures: the picture goes by way of memory.
         if s.pixels.len() != need { s.pixels = std.Vec.filled(need, 0u8) }
         if gore.Host.read(s.app.pane.handle, mut s.pixels) == 0 { return }
         let pixels = s.pixels
-        let _ = r.with_window(.Note, { mut sh => ok = sh.upload_external(slot, pixels, w.to_u64(), h.to_u64(), .Rgba8) })
+        let id = s.app.blood ?? ui.ImageId.none()
+        let _ = r.with_window(.Note, { mut sh => id = sh.replace_image(id, pixels, w.to_u64(), h.to_u64()) })
+        s.app.blood = if id.is_none() { .None } else { .Some(id) }
+        return
     }
     s.app.blood = if ok { .Some(ui.ImageId.external(slot)) } else { .None }
 }

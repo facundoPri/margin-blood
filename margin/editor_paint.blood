@@ -206,11 +206,12 @@ priv fn Editor.paint_result(e: Editor, mut p: Paper, skin: Skin, i: u64, fade: b
     let .Some(r) = e.doc.lines[i].result else { return }
     p.hit(grown(at, 4.0), .Result { line: i })
     let copied = e.copied == .Some(i)
+    let tone = if r.text.starts_with("-") { skin.loss } else { skin.result }
     if copied || hover.target == .Some(Target.Result { line: i }) {
         let pill = ui.Rect.new(at.x - 6.0, at.y + 0.5, at.w + 12.0, at.h - 1.0)
-        p.fill(pill, ui.Color.scale_alpha(skin.result, 0.14), 6.0)
+        p.fill(pill, ui.Color.scale_alpha(tone, 0.14), 6.0)
     }
-    let color = ui.Color.scale_alpha(skin.result, fade.alpha(at.y + at.h / 2.0))
+    let color = ui.Color.scale_alpha(tone, fade.alpha(at.y + at.h / 2.0))
     for roll in e.rolls {
         if roll.line == i {
             paint_roll(mut p, roll, r.text, at, e.base, color)

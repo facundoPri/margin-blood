@@ -1,0 +1,51 @@
+//! Where the letters are, for the blood that runs over them.
+
+namespace margin
+
+/// How much of a cell a letter covers, roughly.
+priv const LETTER: u8 = 170
+
+/// Marks the words on screen in `cover`, `w` by `h` cells, `fit` to a point.
+pub fn Editor.cover(e: Editor, mut cover: [u8], w: u64, h: u64, fit: f32) {
+    let (ox, oy) = e.origin()
+    let seen = e.doc.visible(- oy, e.view.h - oy)
+    for i in seen.start..seen.end {
+        let line: view LineBox = e.doc.lines[i]
+        if line.text_hidden { continue }
+        let text = e.buf.line_text(i)
+        for row in 0..line.shaped.rows.len() {
+            let span = line.shaped.row_range(row)
+            // The letters without their tails: from the capitals' tops to the baseline.
+            let middle = oy + line.y + line.shift + line.row_h * (row.to_f32() + 0.5)
+            let top = middle - line.size * 0.36
+            let bottom = middle + line.size * 0.36
+            let word: Option<u64> = .None
+            for at in span.start..span.end + 1 {
+                let gap = at >= span.end || at >= text.len() || text.byte(at) == 32
+                if !gap {
+                    if word is .None { word = .Some(at) }
+                    continue
+                }
+                if word is .Some(from) {
+                    let x0 = ox + line.shaped.x_in_row(from, row)
+                    let x1 = ox + line.shaped.x_in_row(at, row)
+                    mark(mut cover, w, h, x0 * fit, top * fit, x1 * fit, bottom * fit)
+                }
+                word = .None
+            }
+        }
+    }
+    for i in seen.start..seen.end {
+        if e.result_box(i) is .Some(at) { mark(mut cover, w, h, at.x * fit, (at.y + 5.0) * fit, (at.x + at.w) * fit, (at.y + at.h - 5.0) * fit) }
+    }
+}
+
+priv fn mark(mut cover: [u8], w: u64, h: u64, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let left = std.f32.clamp(x0, 0.0, w.to_f32()).to_u64()
+    let right = std.f32.clamp(x1, 0.0, w.to_f32()).to_u64()
+    let top = std.f32.clamp(y0, 0.0, h.to_f32()).to_u64()
+    let bottom = std.f32.clamp(y1, 0.0, h.to_f32()).to_u64()
+    for y in top..bottom {
+        for x in left..right { cover[y * w + x] = LETTER }
+    }
+}

@@ -440,12 +440,18 @@ pub fn App.persist(mut a: App, key: prefs.SettingKey) needs { std.sys.Fs } {
 }
 
 /// Wears the theme the settings and the system ask for.
+pub const BLOOD_ON_DARK: ui.Color = ui.Color.srgb(240, 74, 74, 1.0)
+pub const BLOOD_ON_LIGHT: ui.Color = ui.Color.srgb(168, 16, 24, 1.0)
+
 pub fn App.dress(mut a: App) {
     let theme = prefs.resolve_look(a.settings.look(), a.settings.custom_themes, a.system, a.builtins)
-    if theme == a.theme { return }
+    let skin = Skin.of(prefs.Palette.derive(theme))
+    // Negative results are written in blood.
+    if a.settings.blood.enabled { skin.loss = if skin.dark { BLOOD_ON_DARK } else { BLOOD_ON_LIGHT } }
+    if theme == a.theme && skin.loss == a.skin.loss { return }
     a.was = a.shown_skin()
     a.worn = if a.moving() { 0.0 } else { 1.0 }
-    a.skin = Skin.of(prefs.Palette.derive(theme))
+    a.skin = skin
     a.theme = theme
     a.pane.set_style(gore_style(a.settings.blood, a.skin.dark))
 }
@@ -468,6 +474,7 @@ pub fn App.set_blood(mut a: App, move blood: prefs.BloodSettings) needs { std.sy
     let on = blood.enabled && !a.settings.blood.enabled
     if !blood.enabled && a.settings.blood.enabled { a.pane.start_wipe() }
     a.settings.blood = blood
+    a.dress()
     a.pane.set_style(gore_style(a.settings.blood, a.skin.dark))
     a.persist(.Blood)
     if on { a.splatter() }

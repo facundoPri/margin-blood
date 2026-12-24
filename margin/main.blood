@@ -10,6 +10,16 @@ struct Clockwork {
     due: u64 = 0
 }
 
+/// What the blood's idea of the letters was made from.
+@derive(Copy, Eq)
+struct Letters {
+    version: u64 = 0
+    scroll: f32 = 0.0
+    height: f32 = 0.0
+    w: u64 = 0
+    h: u64 = 0
+}
+
 enum Msg {
     Input { win: Win, ev: ui.InputEvent }
     /// Focuses the window's paper.
@@ -33,6 +43,8 @@ struct Stage {
     placed: Option<Win> = .None
     quit: bool = false
     pixels: Vec<u8> = []
+    cover: Vec<u8> = []
+    letters: Letters = Letters {}
     hotkey: str = ""
 }
 

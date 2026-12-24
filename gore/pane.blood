@@ -190,6 +190,14 @@ pub fn Pane.advance(mut p: Pane, dt: f32) -> gore.Params {
     p.params
 }
 
+/// The film's size in cells, and cells to a point.
+pub fn Pane.cells(p: Pane) -> (u64, u64, f32) { (p.params.film_w.to_u64(), p.params.film_h.to_u64(), p.fit) }
+
+/// Lays letters under the film: `cover` holds one byte of coverage per cell. Blood clings to them.
+pub fn Pane.write(p: Pane, cover: [u8]) needs { gore.Host } {
+    if p.handle != 0 { let _ = gore.Host.mask(p.handle, cover) }
+}
+
 /// One frame of `dt` seconds. False when nothing was drawn.
 pub fn Pane.frame(mut p: Pane, dt: f32) -> bool needs { gore.Host } {
     if p.handle == 0 { return false }

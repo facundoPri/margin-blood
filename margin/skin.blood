@@ -19,6 +19,8 @@ pub struct Skin {
     pub accent_wash: ui.Color
     pub selection: ui.Color
     pub result: ui.Color
+    /// A negative result.
+    pub loss: ui.Color
     pub code_bg: ui.Color
     pub code_text: ui.Color
     pub inline_code_bg: ui.Color
@@ -57,6 +59,7 @@ pub fn Skin.of(p: prefs.Palette) -> Skin {
         accent_wash: ink(p.accent_wash)
         selection: ink(p.selection)
         result: ink(p.result)
+        loss: ink(p.result)
         code_bg: ink(p.code_bg)
         code_text: ink(p.code_text)
         inline_code_bg: ink(p.inline_code_bg)
@@ -118,6 +121,7 @@ pub fn Skin.mix(a: Skin, b: Skin, t: f32) -> Skin {
         accent_wash: blend(a.accent_wash, b.accent_wash, t)
         selection: blend(a.selection, b.selection, t)
         result: blend(a.result, b.result, t)
+        loss: blend(a.loss, b.loss, t)
         code_bg: blend(a.code_bg, b.code_bg, t)
         code_text: blend(a.code_text, b.code_text, t)
         inline_code_bg: blend(a.inline_code_bg, b.inline_code_bg, t)
