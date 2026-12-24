@@ -13,11 +13,11 @@ test "MARGIN_HOME overrides the support dir" {
 test "the support dir is under the home folder" {
     provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
         let expected = if std.os.target() is .MacOs {
-            "/home/me/Library/Application Support/Margin"
+            "/home/me/Library/Application Support/Margin Blood"
         } else {
-            "/home/me/.local/share/Margin"
+            "/home/me/.local/share/Margin Blood"
         }
         assert support_dir() == expected
     }
-    provide { std.sys.Env.Empty } { assert support_dir() == "./Margin" }
+    provide { std.sys.Env.Empty } { assert support_dir() == "./Margin Blood" }
 }

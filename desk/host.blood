@@ -10,8 +10,13 @@ pub extern service Host {
     /// Dark appearance, whether there is an accent and its red, green and blue, less transparency,
     /// less motion.
     fn system(mut out: [f32]) -> u64 = "desk_system";
-    /// Puts the menu bar item up, or relabels its "Show" with the global shortcut.
-    fn status_item(shortcut: [u8]) -> u64 = "desk_status_item";
+    /// Puts the menu bar item up, or gives its "Show/Hide" another shortcut: an AppKit key and
+    /// Carbon modifiers.
+    fn status_item(key: [u8], mods: u64) -> u64 = "desk_status_item";
+    /// Makes a key code with Carbon modifiers the global shortcut. The old one stays if it cannot be.
+    fn hotkey(code: u64, mods: u64) -> u64 = "desk_hotkey";
+    /// Whether a dialog of `choose` is open.
+    fn modal() -> u64 = "desk_modal";
     /// Opens the dialog for a picture (0) or a folder (1). The answer comes as an event.
     fn choose(what: u64) -> u64 = "desk_choose";
     fn open_path(path: [u8]) -> u64 = "desk_open_path";
@@ -40,6 +45,8 @@ pub enum Event {
     Fetched { body: str }
     /// The app opened again from the Finder or the Dock.
     Reopen
+    /// The global shortcut was pressed.
+    Hotkey
 }
 
 pub const MENU_SHOW: u8 = 1
@@ -61,6 +68,7 @@ pub fn parse_event(raw: [u8]) -> Option<Event> {
         5 => .Some(.Dropped { path: std.text.from_utf8_lossy(rest) })
         6 => .Some(.Fetched { body: std.text.from_utf8_lossy(rest) })
         7 => .Some(.Reopen)
+        8 => .Some(.Hotkey)
         _ => .None
     }
 }

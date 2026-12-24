@@ -168,7 +168,7 @@ pub fn gore_style(s: prefs.BloodSettings, dark: bool) -> gore.Style {
 pub fn App.new(move store: notes.Store, move settings: prefs.Settings, settings_file: str, move state: prefs.UiState, state_file: str) -> App needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } fails { std.sys.IoError } {
     let metas = store.list()?
     if metas.is_empty() {
-        store.create(.None, "")?
+        store.create(.None, prefs.welcome_text(settings.hotkey))?
         metas = store.list()?
     }
     let current = metas[0].id.clone()
@@ -178,8 +178,6 @@ pub fn App.new(move store: notes.Store, move settings: prefs.Settings, settings_
         }
     }
     let builtins = prefs.builtin_themes()
-    settings.migrate_single_theme(builtins)
-    settings.rename_shadowed_themes(builtins)
     let theme = prefs.resolve_look(settings.look(), settings.custom_themes, prefs.System {}, builtins)
     let skin = Skin.of(prefs.Palette.derive(theme))
     let a = App {

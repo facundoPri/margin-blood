@@ -10,7 +10,7 @@ Package {
         macos: Link {
             c_sources: ["native/desk_mac.m"]
             c_flags: ["-std=c23", "-fobjc-arc"]
-            frameworks: ["AppKit", "Foundation", "UniformTypeIdentifiers"]
+            frameworks: ["AppKit", "Carbon", "Foundation", "UniformTypeIdentifiers"]
         }
         linux: Link {
             c_sources: ["native/desk_linux.c"]

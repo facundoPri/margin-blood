@@ -45,7 +45,12 @@ struct Stage {
     pixels: Vec<u8> = []
     cover: Vec<u8> = []
     letters: Letters = Letters {}
-    hotkey: str = ""
+    /// The window [[Stage.furnish]] has seen to, and the theme and panel its glass is for.
+    furnished: u64 = 0
+    glazed: Option<prefs.ThemeSpec> = .None
+    glazed_panel: u64 = 0
+    keyed: bool = false
+    note_keyed: bool = false
 }
 
 pub fn main() needs { std.os.Libc } {
@@ -85,6 +90,11 @@ fn start(script: Option<str>) needs {
     set_faces(mut r)
     let wake = if stage.staged { - 1 } else { desk.Host.start() }
     stage.look()
+    if !stage.staged {
+        let problem = register(stage.app.settings.hotkey)
+        if problem is .Some(why) { std.sys.Stdio.eprintln("margin: $why") } else { stage.app.hotkey_live = true }
+        if prefs.rates_need_refresh(prefs.rates_file(), std.sys.Clock.wall()) { let _ = desk.Host.fetch(std.bytes.of_str(prefs.RATES_URL)) }
+    }
     while r.next(
         mut stage,
         { s, mut sh => declare(s, wake, mut sh) },
@@ -143,6 +153,6 @@ fn declare(s: Stage, wake: i32, mut sh: ui.app.Shell<Win, Msg>) {
 }
 
 fn draw(win: Win, s: Stage, mut v: ui.View<Msg>) {
-    if win == .Note { s.app.paper.show(mut v, NOTE_RADIUS) } else { s.app.sheet.show(mut v, s.app.panel_radius()) }
+    if win == .Note { s.app.paper.show(mut v, NOTE_RADIUS) } else { s.app.sheet.show(mut v, s.app.panel_radius(), s.app.panel_opacity()) }
     v.on_input({ move e => ui.Reply.Send(Msg.Input { win, ev: e }) })
 }

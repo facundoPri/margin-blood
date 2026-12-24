@@ -213,8 +213,8 @@ pub fn overlap(a: ui.Rect, b: ui.Rect) -> ui.Rect {
 }
 
 /// Draws the paper into the open window. `corner` rounds the window itself.
-pub fn Paper.show<Msg: std.Clone>(p: Paper, mut v: ui.View<Msg>, corner: f32) {
-    let sheet = v.style(ui.Style { radius: corner, clip_children: true })
+pub fn Paper.show<Msg: std.Clone>(p: Paper, mut v: ui.View<Msg>, corner: f32, opacity: f32 = 1.0) {
+    let sheet = v.style(ui.Style { radius: corner, opacity, clip_children: true })
     let whole = ui.Box { style: sheet, w: .Fill, h: .Fill }
     v.stack("paper", whole, { mut v =>
         if v.is_probe { return }

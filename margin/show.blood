@@ -162,6 +162,9 @@ pub fn App.panel_size(a: App) -> (f32, f32) {
     }
 }
 
+/// Panels fade in.
+pub fn App.panel_opacity(a: App) -> f32 { if a.moving() { ease_out(std.f32.clamp(a.opened / 0.12, 0.05, 1.0)) } else { 1.0 } }
+
 pub fn App.panel_radius(_a: App) -> f32 { 11.0 }
 
 /// Draws the open panel onto `a.sheet`.

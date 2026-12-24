@@ -39,6 +39,7 @@ fn Stage.turn(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs {
         s.place_caret(r)
     }
     s.place_panel(mut r)
+    s.furnish(r)
     s.give_focus(mut r)
     r.invalidate_all()
     for line in s.app.log { std.sys.Stdio.eprintln("margin: $line") }
@@ -99,16 +100,18 @@ priv fn Stage.heed(mut s: Stage, ev: desk.Event, mut r: ui.app.Runner<Win, Msg>)
     match ev {
         .System => s.look()
         .Reopen => s.app.show()
+        .Hotkey => s.toggle_shown()
         .Menu { item } => {
             if item == desk.MENU_QUIT {
                 s.app.run(.Quit)
                 return
             }
-            if item == desk.MENU_SHOW && s.app.visible {
-                s.app.hide()
+            if item == desk.MENU_SHOW {
+                s.toggle_shown()
                 return
             }
             if !s.app.visible { s.app.show() }
+            s.app.close_panel()
             if item == desk.MENU_NEW { s.app.run(.NewNote) }
             if item == desk.MENU_BROWSE { s.app.run(.ToggleSwitcher) }
             if item == desk.MENU_BLOOD { s.app.run(.ToggleBlood) }
@@ -185,10 +188,95 @@ priv fn Stage.serve(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { ui.Win
             .Emoji => {
                 let _ = desk.Host.emoji()
             }
-            .Hotkey { spec } => s.app.hotkey_set(spec, .Some("not here"))
+            .Hotkey { spec } => {
+                let problem = register(spec)
+                s.app.hotkey_set(spec, problem)
+            }
             .Quit => s.quit = true
         }
     }
+}
+
+/// Shows the note, or hides it if it is what the user is in.
+priv fn Stage.toggle_shown(mut s: Stage) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    if s.app.visible && s.app.focused { s.app.hide() } else { s.app.show() }
+}
+
+/// Registers the global shortcut and labels the menu bar's item with it. Answers what went wrong.
+fn register(spec: str) -> Option<str> needs { desk.Host } {
+    let unsupported = prefs.HotkeyError.Unsupported.message()
+    let .Some(hotkey) = prefs.Hotkey.parse(spec) else { return .Some(unsupported) }
+    let .Some(code) = hotkey.key.virtual_code() else { return .Some(unsupported) }
+    if desk.Host.hotkey(code.to_u64(), hotkey.mods.carbon().to_u64()) == 0 {
+        return .Some(prefs.HotkeyError.Unavailable { reason: "macOS refused it" }.message())
+    }
+    if prefs.menu_shortcut(spec) is .Some(shown) {
+        let _ = desk.Host.status_item(std.bytes.of_str(shown.key_equivalent), shown.mods.carbon().to_u64())
+    }
+    .None
+}
+
+/// What a new note window needs from macOS, and what follows its theme and focus.
+priv fn Stage.furnish(mut s: Stage, r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, desk.Host, std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    if s.staged { return }
+    let host = r.window_handle(.Note)
+    if host == 0 { return }
+    if s.furnished != host {
+        s.furnished = host
+        // A menu bar app: nothing in the Dock.
+        let _ = ui.WindowHost.set_dock_icon_visible(host, 0)
+        let _ = desk.Host.accept_drops(host)
+        s.glazed = .None
+    }
+    let worn = s.glazed is .Some(t) && t == s.app.theme
+    if !worn {
+        s.glazed = .Some(s.app.theme.clone())
+        s.glaze(host, NOTE_RADIUS)
+    }
+    if s.app.panel is .Some(win) && r.window_handle(win) != 0 && s.glazed_panel != r.window_handle(win) {
+        s.glazed_panel = r.window_handle(win)
+        s.glaze(s.glazed_panel, s.app.panel_radius())
+    }
+    // AppKit does not always say that the pointer left.
+    if s.app.inside && desk.Host.pointer(host) == 2 && s.app.carry is .None { s.app.left() }
+    s.follow_focus(r)
+}
+
+/// Glass behind a window, as the theme wants it.
+priv fn Stage.glaze(s: Stage, host: u64, radius: f32) needs { ui.WindowHost } {
+    let t: view prefs.ThemeSpec = s.app.theme
+    let knobs = ui.GlassKnobs.off()
+    if t.glass() {
+        knobs = ui.GlassKnobs.glass(if t.mode == .Clear { .Clear } else { .Regular }, radius)
+        if t.glass_tint() is .Some(tint) {
+            let c = tint.to_rgb()
+            knobs.tint_alpha = c.a
+            knobs.tint_rgb = (byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b)
+        }
+    }
+    knobs.corner_radius = radius
+    knobs.appearance = if s.app.skin.dark { .Dark } else { .Light }
+    let _ = ui.WindowHost.set_glass(host, [knobs])
+}
+
+priv fn byte(x: f32) -> u32 { std.f32.round(std.f32.clamp(x, 0.0, 1.0) * 255.0).to_u32() }
+
+/// Closes the panel, and hides the note if it should, when another window takes the keyboard.
+priv fn Stage.follow_focus(mut s: Stage, r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, desk.Host, std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    if !s.app.visible || s.focus is .Some(_) { return }
+    let note = r.window(.Note) is .Some(n) && n.focused
+    let popup: Option<bool> = if s.app.panel is .Some(win) { .Some(r.window(win) is .Some(p) && p.focused) } else { .None }
+    let status = prefs.KeyStatus { note, popup, modal: desk.Host.modal() == 1 }
+    let any = note || popup == .Some(true)
+    // Only a change counts: a panel that is still opening has no keyboard yet.
+    if any == s.keyed && note == s.note_keyed { return }
+    let had = s.keyed
+    s.keyed = any
+    s.note_keyed = note
+    if !had && !any { return }
+    let change = status.change(s.app.settings.hide_on_blur)
+    if change.close_popup { s.app.close_panel() }
+    if change.hide { s.app.hide() }
 }
 
 priv fn origin_of(host: u64) -> (f32, f32) needs { ui.WindowHost } {
@@ -247,7 +335,11 @@ priv fn Stage.place_panel(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { 
 
 /// The part of the screen windows may cover, or plenty of room if unknown.
 priv fn screen_of(host: u64, around: prefs.Frame) -> prefs.Frame needs { ui.WindowHost } {
-    let _ = host
+    let out: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
+    if ui.WindowHost.window_display(host, mut out) == 1 {
+        let v = out[0].visible_rect()
+        if v.w > 0.0 { return prefs.Frame { x: v.x, y: v.y, w: v.w, h: v.h } }
+    }
     prefs.Frame { x: around.x - 4000.0, y: around.y - 4000.0, w: 8000.0 + around.w, h: 8000.0 + around.h }
 }
 

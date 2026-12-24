@@ -1,11 +1,12 @@
 // The app runs on Linux only for development and tests: nothing here is there.
-#include <stddef.h>
-#include <stdint.h>
+#include "desk.h"
 
 int32_t desk_start(void) { return -1; }
 uint64_t desk_next(uint8_t *out, size_t n) { (void)out; (void)n; return 0; }
 uint64_t desk_system(float *out, size_t n) { (void)out; (void)n; return 0; }
-uint64_t desk_status_item(const uint8_t *s, size_t n) { (void)s; (void)n; return 0; }
+uint64_t desk_status_item(const uint8_t *s, size_t n, uint64_t mods) { (void)s; (void)n; (void)mods; return 0; }
+uint64_t desk_hotkey(uint64_t code, uint64_t mods) { (void)code; (void)mods; return 0; }
+uint64_t desk_modal(void) { return 0; }
 uint64_t desk_choose(uint64_t what) { (void)what; return 0; }
 uint64_t desk_open_path(const uint8_t *s, size_t n) { (void)s; (void)n; return 0; }
 uint64_t desk_emoji(void) { return 0; }

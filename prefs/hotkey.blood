@@ -413,7 +413,7 @@ pub fn replace_hotkey<R: Registrar>(mut registrar: R, mut current: Option<Hotkey
 pub fn welcome_text(hotkey_spec: str) -> str {
     let hotkey = hotkey_label(hotkey_spec)
     """
-    # Welcome to Margin
+    # Welcome to Margin Blood
 
     A floating scratchpad. Markdown styles as you type; math answers in the margin.
 
@@ -431,6 +431,13 @@ pub fn welcome_text(hotkey_spec: str) -> str {
     ## Units and money
     5 km in miles
     100 USD in EUR
+
+    ## Blood
+    Losses bleed:
+    income = 900
+    income - 1400
+    - [ ] Cut a line with ⌘X, tick a task, delete a note
+    - [ ] ⌃⌘S splatters, ⇧⌘K wipes the glass clean, ⇧⌘B puts it all away
 
     """
 }

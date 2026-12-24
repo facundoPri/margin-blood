@@ -193,6 +193,7 @@ test "hotkey labels" {
     assert hotkey_label("cmd+BrowserBack") == "⌘BrowserBack"
     let welcome = welcome_text("ctrl+cmd+KeyN")
     assert std.text.contains(welcome, "- [x] Press ⌃⌘N anywhere to show or hide Margin\n")
-    assert welcome.starts_with("# Welcome to Margin\n\nA floating scratchpad.")
-    assert welcome.ends_with("\n5 km in miles\n100 USD in EUR\n")
+    assert welcome.starts_with("# Welcome to Margin Blood\n\nA floating scratchpad.")
+    assert std.text.contains(welcome, "\n5 km in miles\n100 USD in EUR\n")
+    assert welcome.ends_with("wipes the glass clean, ⇧⌘B puts it all away\n")
 }

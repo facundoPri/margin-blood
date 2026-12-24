@@ -1,11 +1,11 @@
-//! Locations under `~/Library/Application Support/Margin/`.
+//! Locations under `~/Library/Application Support/Margin Blood/`.
 //! `MARGIN_HOME` overrides the root (tests, screenshots, demos).
 
 namespace prefs
 
 pub fn support_dir() -> str needs { std.sys.Env } {
     if std.sys.Env.var("MARGIN_HOME") is .Some(dir) { return dir }
-    std.path.join(data_dir(), "Margin")
+    std.path.join(data_dir(), "Margin Blood")
 }
 
 /// Where the system keeps app data, or the current folder without a home.
