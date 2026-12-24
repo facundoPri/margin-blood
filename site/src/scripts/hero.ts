@@ -45,7 +45,7 @@ function open(pane: Pane) {
 }
 
 async function start() {
-  const engine = startEngine((await WebAssembly.instantiateStreaming(fetch(wasm), {})).instance);
+  const engine = startEngine((await WebAssembly.instantiate(await (await fetch(wasm)).arrayBuffer(), {})).instance);
   startNote(engine);
   const gore = await openGore(canvas).catch(() => null);
   if (!gore) {
