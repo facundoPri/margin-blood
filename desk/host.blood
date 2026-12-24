@@ -1,36 +1,133 @@
 namespace desk
 
-/// `ui_host` is `ui.app.Runner.window_handle`. Answers 0 for "no" or "not here".
-pub extern service Host {
-    /// Becomes a menu bar app. Returns a descriptor that turns readable when `next` has something, or -1.
-    fn start() -> i32 = "desk_start";
-    /// Takes the next event: its kind in the first byte, then what it says. 0 when there is none; a
-    /// length over `out` means the event was too big and is lost.
-    fn next(mut out: [u8]) -> u64 = "desk_next";
-    /// Dark appearance, whether there is an accent and its red, green and blue, less transparency,
-    /// less motion.
-    fn system(mut out: [f32]) -> u64 = "desk_system";
+/// The app's place on the desktop: the menu bar item, the global shortcut and what they wake.
+pub struct Desk {
+    /// A descriptor that turns readable when [[Host.next]] has something, or -1.
+    pub wake: i32 = - 1
+    /// A dialog of [[Host.choose]] was open, and its answer is still to come.
+    pub choosing: bool = false
+    /// Hears from AppKit: `MarginDesk` in mac.blood.
+    agent: Option<cocoa.Obj> = .None
+    item: Option<cocoa.Obj> = .None
+    hotkey: Option<cocoa.Obj> = .None
+    hotkeys: u32 = 0
+}
+
+/// `ui_host` is `ui.app.Runner.window_handle`. On Linux, where the app only runs for development and
+/// tests, every operation answers "no".
+pub service Host {
+    /// Becomes a menu bar app.
+    fn start() -> Desk;
+    fn next(mut d: Desk) -> Option<Event>;
+    fn look() -> Look;
     /// Puts the menu bar item up, or gives its "Show/Hide" another shortcut: an AppKit key and
     /// Carbon modifiers.
-    fn status_item(key: [u8], mods: u64) -> u64 = "desk_status_item";
+    fn status_item(mut d: Desk, key: view str, mods: u64);
     /// Makes a key code with Carbon modifiers the global shortcut. The old one stays if it cannot be.
-    fn hotkey(code: u64, mods: u64) -> u64 = "desk_hotkey";
-    /// Whether a dialog of `choose` is open.
-    fn modal() -> u64 = "desk_modal";
-    /// Opens the dialog for a picture (0) or a folder (1). The answer comes as an event.
-    fn choose(what: u64) -> u64 = "desk_choose";
-    fn open_path(path: [u8]) -> u64 = "desk_open_path";
-    fn emoji() -> u64 = "desk_emoji";
+    fn hotkey(mut d: Desk, code: u32, mods: u32) -> bool;
+    /// Asks for a picture or a folder and waits for it. The answer comes as an event.
+    fn choose(mut d: Desk, folder: bool);
+    fn open_path(path: view str);
+    fn emoji();
     /// Writes the picture on the clipboard to `path` as PNG.
-    fn clipboard_image(path: [u8]) -> u64 = "desk_clipboard_image";
+    fn clipboard_image(path: view str) -> bool;
     /// Rewrites a picture `ui` cannot read (TIFF, HEIC) as PNG.
-    fn to_png(from: [u8], to: [u8]) -> u64 = "desk_to_png";
+    fn to_png(from: view str, to: view str) -> bool;
     /// Lets files be dropped on the window.
-    fn accept_drops(ui_host: u64) -> u64 = "desk_accept_drops";
-    /// 1 when the pointer is over the window, 2 when it is not.
-    fn pointer(ui_host: u64) -> u64 = "desk_pointer";
+    fn accept_drops(d: Desk, ui_host: u64);
+    /// Whether the pointer is off the window.
+    fn pointer_left(ui_host: u64) -> bool;
     /// Asks for `url`. The body comes as an event, empty if it failed.
-    fn fetch(url: [u8]) -> u64 = "desk_fetch";
+    fn fetch(d: Desk, url: view str);
+}
+
+pub layer Host.Live: Host needs { cocoa.Objc, Mac } {
+    fn start() -> Desk {
+        if !(std.os.target() is .MacOs) { return Desk {} }
+        cocoa.pooled({ => start() })
+    }
+    fn next(mut d: Desk) -> Option<Event> {
+        if !(std.os.target() is .MacOs) { return .None }
+        let .Some(agent) = d.agent else { return .None }
+        let event = cocoa.pooled({ => pop(agent) })
+        if event is .Some(.Chosen { .. }) { d.choosing = false }
+        event
+    }
+    fn look() -> Look {
+        if !(std.os.target() is .MacOs) { return Look {} }
+        cocoa.pooled({ => look() })
+    }
+    fn status_item(mut d: Desk, key: view str, mods: u64) {
+        if !(std.os.target() is .MacOs) { return }
+        let .Some(agent) = d.agent else { return }
+        cocoa.pooled({ =>
+            let item = d.item ?? make_item(agent)
+            d.item = .Some(item)
+            label_item(item, key, mods)
+        })
+    }
+    fn hotkey(mut d: Desk, code: u32, mods: u32) -> bool {
+        if !(std.os.target() is .MacOs) { return false }
+        d.hotkeys += 1
+        // The new one first: if another app holds it, the old one stays.
+        let ref: Option<cocoa.Obj> = .None
+        let id = HotKeyId { signature: SIGNATURE, id: d.hotkeys }
+        if Mac.register_hotkey(code, mods, id, Mac.event_target(), 0, mut ref) != 0 || ref is .None { return false }
+        if d.hotkey is .Some(old) { let _ = Mac.unregister_hotkey(old) }
+        d.hotkey = ref
+        true
+    }
+    fn choose(mut d: Desk, folder: bool) {
+        if !(std.os.target() is .MacOs) { return }
+        let .Some(agent) = d.agent else { return }
+        if d.choosing { return }
+        d.choosing = true
+        cocoa.pooled({ => choose(agent, folder) })
+    }
+    fn open_path(path: view str) {
+        if !(std.os.target() is .MacOs) { return }
+        cocoa.pooled({ =>
+            let _ = Mac.open_url(Mac.shared_workspace(Mac.workspace_class()), Mac.file_url(Mac.url_class(), cocoa.string(path)))
+        })
+    }
+    fn emoji() {
+        if !(std.os.target() is .MacOs) { return }
+        Mac.character_palette(Mac.shared_app(Mac.app_class()), .None)
+    }
+    fn clipboard_image(path: view str) -> bool {
+        if !(std.os.target() is .MacOs) { return false }
+        cocoa.pooled({ => write_png(clipboard_picture(), path) })
+    }
+    fn to_png(from: view str, to: view str) -> bool {
+        if !(std.os.target() is .MacOs) { return false }
+        cocoa.pooled({ => write_png(Mac.data_of_file(Mac.data_class(), cocoa.string(from)), to) })
+    }
+    fn accept_drops(d: Desk, ui_host: u64) {
+        if !(std.os.target() is .MacOs) { return }
+        let .Some(agent) = d.agent else { return }
+        cocoa.pooled({ => accept_drops(agent, ui_host) })
+    }
+    fn pointer_left(ui_host: u64) -> bool {
+        if !(std.os.target() is .MacOs) { return false }
+        let .Some(window) = Mac.window(ui_host) else { return false }
+        let at = Mac.mouse(Mac.event_class())
+        let f = Mac.frame(window)
+        !(at.x >= f.x && at.y >= f.y && at.x < f.x + f.w && at.y < f.y + f.h)
+    }
+    fn fetch(d: Desk, url: view str) {
+        if !(std.os.target() is .MacOs) { return }
+        let .Some(agent) = d.agent else { return }
+        cocoa.pooled({ => fetch(agent, url) })
+    }
+}
+
+/// The system's look: dark, accent, less transparency, less motion.
+@derive(Copy)
+pub struct Look {
+    pub dark: bool = true
+    pub accent: Option<(f32, f32, f32)> = .None
+    pub reduce_transparency: bool = false
+    pub reduce_motion: bool = false
 }
 
 @derive(Eq, Show)
@@ -56,8 +153,8 @@ pub const MENU_BLOOD: u8 = 4
 pub const MENU_SETTINGS: u8 = 5
 pub const MENU_QUIT: u8 = 6
 
-/// Reads what [[Host.next]] wrote.
-pub fn parse_event(raw: [u8]) -> Option<Event> {
+/// Reads what `push` in mac.blood wrote: a kind, then what it says.
+fn parse_event(raw: [u8]) -> Option<Event> {
     if raw.len == 0 { return .None }
     let rest = raw[1..raw.len]
     match raw[0] {
@@ -70,33 +167,5 @@ pub fn parse_event(raw: [u8]) -> Option<Event> {
         7 => .Some(.Reopen)
         8 => .Some(.Hotkey)
         _ => .None
-    }
-}
-
-pub fn next_event() -> Option<Event> needs { Host } {
-    let out: [u8; 65536] = [0; 65536]
-    let n = Host.next(mut out)
-    if n == 0 { return .None }
-    if n > 65536 { return next_event() }
-    parse_event(out[0..n])
-}
-
-/// The system's look: dark, accent, less transparency, less motion.
-@derive(Copy)
-pub struct Look {
-    pub dark: bool = true
-    pub accent: Option<(f32, f32, f32)> = .None
-    pub reduce_transparency: bool = false
-    pub reduce_motion: bool = false
-}
-
-pub fn look() -> Look needs { Host } {
-    let out: [f32; 7] = [0.0; 7]
-    if Host.system(mut out) == 0 { return Look {} }
-    Look {
-        dark: out[0] > 0.5
-        accent: if out[1] > 0.5 { .Some((out[2], out[3], out[4])) } else { .None }
-        reduce_transparency: out[5] > 0.5
-        reduce_motion: out[6] > 0.5
     }
 }

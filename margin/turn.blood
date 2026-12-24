@@ -22,7 +22,7 @@ fn Stage.turn(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs {
             _ => {}
         }
     }
-    while desk.next_event() is .Some(ev) { s.heed(ev, mut r) }
+    while desk.Host.next(mut s.desk) is .Some(ev) { s.heed(ev, mut r) }
     s.play(dt, mut r)
     s.app.tick(dt)
     s.serve(mut r)
@@ -49,7 +49,7 @@ fn Stage.turn(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs {
 }
 
 fn Stage.look(mut s: Stage) needs { desk.Host } {
-    let seen = desk.look()
+    let seen = desk.Host.look()
     s.app.system = prefs.System {
         dark: seen.dark
         accent: if seen.accent is .Some((r, g, b)) { .Some(prefs.Hsl.from_hsla(prefs.Rgba { r, g, b, a: 1.0 }.to_hsla())) } else { .None }
@@ -117,8 +117,10 @@ priv fn Stage.heed(mut s: Stage, ev: desk.Event, mut r: ui.app.Runner<Win, Msg>)
             if item == desk.MENU_BLOOD { s.app.run(.ToggleBlood) }
             if item == desk.MENU_SETTINGS { s.app.run(.OpenSettings) }
         }
-        .Chosen { folder, path } => if path != "" {
-            if folder { s.app.folder_chosen(path) } else { s.import(path) }
+        .Chosen { folder, path } => {
+            // The dialog had the keyboard.
+            s.focus = .Some((s.app.panel ?? .Note, 2))
+            if path != "" { if folder { s.app.folder_chosen(path) } else { s.import(path) } }
         }
         .Dropped { path } => s.import(path)
         .Fetched { body } => {
@@ -134,7 +136,7 @@ priv fn Stage.import(mut s: Stage, path: str) needs { desk.Host, std.sys.Fs, std
     let from = path.clone()
     if path.ends_with(".tiff") || path.ends_with(".tif") {
         from = "${s.app.store.dir}/.incoming.png"
-        if desk.Host.to_png(std.bytes.of_str(path), std.bytes.of_str(from)) == 0 { return }
+        if !desk.Host.to_png(path, from) { return }
     }
     let made = try s.app.store.import_image(s.app.current, from)
     if from != path { std.sys.Fs.remove(from) ?? () }
@@ -176,20 +178,12 @@ priv fn Stage.serve(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { ui.Win
                     s.app.state.frame = .Some(prefs.Frame { x: to_x, y: to_top - h, w, h })
                 }
             }
-            .ChooseImage => {
-                let _ = desk.Host.choose(0)
-            }
-            .ChooseFolder => {
-                let _ = desk.Host.choose(1)
-            }
-            .OpenFile { path } => {
-                let _ = desk.Host.open_path(std.bytes.of_str(path))
-            }
-            .Emoji => {
-                let _ = desk.Host.emoji()
-            }
+            .ChooseImage => desk.Host.choose(mut s.desk, false)
+            .ChooseFolder => desk.Host.choose(mut s.desk, true)
+            .OpenFile { path } => desk.Host.open_path(path)
+            .Emoji => desk.Host.emoji()
             .Hotkey { spec } => {
-                let problem = register(spec)
+                let problem = register(mut s.desk, spec)
                 s.app.hotkey_set(spec, problem)
             }
             .Quit => s.quit = true
@@ -203,15 +197,15 @@ priv fn Stage.toggle_shown(mut s: Stage) needs { std.sys.Fs, std.sys.Clock, note
 }
 
 /// Registers the global shortcut and labels the menu bar's item with it. Answers what went wrong.
-fn register(spec: str) -> Option<str> needs { desk.Host } {
+fn register(mut d: desk.Desk, spec: str) -> Option<str> needs { desk.Host } {
     let unsupported = prefs.HotkeyError.Unsupported.message()
     let .Some(hotkey) = prefs.Hotkey.parse(spec) else { return .Some(unsupported) }
     let .Some(code) = hotkey.key.virtual_code() else { return .Some(unsupported) }
-    if desk.Host.hotkey(code.to_u64(), hotkey.mods.carbon().to_u64()) == 0 {
+    if !desk.Host.hotkey(mut d, code, hotkey.mods.carbon()) {
         return .Some(prefs.HotkeyError.Unavailable { reason: "macOS refused it" }.message())
     }
     if prefs.menu_shortcut(spec) is .Some(shown) {
-        let _ = desk.Host.status_item(std.bytes.of_str(shown.key_equivalent), shown.mods.carbon().to_u64())
+        desk.Host.status_item(mut d, shown.key_equivalent, shown.mods.carbon().to_u64())
     }
     .None
 }
@@ -225,7 +219,7 @@ priv fn Stage.furnish(mut s: Stage, r: ui.app.Runner<Win, Msg>) needs { ui.Windo
         s.furnished = host
         // A menu bar app: nothing in the Dock.
         let _ = ui.WindowHost.set_dock_icon_visible(host, 0)
-        let _ = desk.Host.accept_drops(host)
+        desk.Host.accept_drops(s.desk, host)
         s.glazed = .None
     }
     let worn = s.glazed is .Some(t) && t == s.app.theme
@@ -238,7 +232,7 @@ priv fn Stage.furnish(mut s: Stage, r: ui.app.Runner<Win, Msg>) needs { ui.Windo
         s.glaze(s.glazed_panel, s.app.panel_radius())
     }
     // AppKit does not always say that the pointer left.
-    if s.app.inside && desk.Host.pointer(host) == 2 && s.app.carry is .None { s.app.left() }
+    if s.app.inside && desk.Host.pointer_left(host) && s.app.carry is .None { s.app.left() }
     s.follow_focus(r)
 }
 
@@ -268,7 +262,7 @@ priv fn Stage.follow_focus(mut s: Stage, r: ui.app.Runner<Win, Msg>) needs { ui.
     if !s.app.visible || s.focus is .Some(_) { return }
     let note = r.window(.Note) is .Some(n) && n.focused
     let popup: Option<bool> = if s.app.panel is .Some(win) { .Some(r.window(win) is .Some(p) && p.focused) } else { .None }
-    let status = prefs.KeyStatus { note, popup, modal: desk.Host.modal() == 1 }
+    let status = prefs.KeyStatus { note, popup, modal: s.desk.choosing }
     let any = note || popup == .Some(true)
     // Only a change counts: a panel that is still opening has no keyboard yet.
     if any == s.keyed && note == s.note_keyed { return }
@@ -307,7 +301,7 @@ priv fn Stage.paste(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { ui.Win
     }
     if s.app.panel is .Some(_) { return }
     let incoming = "${s.app.store.dir}/.incoming.png"
-    if desk.Host.clipboard_image(std.bytes.of_str(incoming)) == 0 { return }
+    if !desk.Host.clipboard_image(incoming) { return }
     s.import(incoming)
     std.sys.Fs.remove(incoming) ?? ()
 }
@@ -391,7 +385,7 @@ priv fn Stage.bleed(mut s: Stage, dt: f32, mut r: ui.app.Runner<Win, Msg>) needs
     let .Some(slot) = ui.ExternalSlot.new(1) else { return }
     let texture = s.app.pane.texture()
     let ok = false
-    if texture != 0 {
+    if std.os.target() is .MacOs && texture != 0 {
         let _ = r.with_window(.Note, { mut sh => ok = sh.bind_external(slot, .MetalTexture, texture, false) })
     } else {
         let need = w.to_u64() * h.to_u64() * 4

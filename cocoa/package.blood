@@ -5,7 +5,7 @@ Package {
     caps: []
     ffi: .Some { value: Ffi {
         symbols: [
-            "objc_autoreleasePoolPop", "objc_autoreleasePoolPush", "objc_release", "objc_retain", "memcpy",
+            "objc_autoreleasePoolPop", "objc_autoreleasePoolPush", "objc_release", "objc_retain", "memcpy", "dlsym",
             "NSString", "alloc", "initWithBytes:length:encoding:", "autorelease",
             "lengthOfBytesUsingEncoding:", "UTF8String", "localizedDescription",
         ]

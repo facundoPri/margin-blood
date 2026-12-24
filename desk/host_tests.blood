@@ -11,3 +11,38 @@ test "events carry their kind and what they say" {
     assert parse_event([1]) is .None
     assert parse_event([99]) is .None
 }
+
+test "macOS answers, and what it says waits its turn" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { Host.Live, cocoa.Objc, Mac } {
+        let d = Host.start()
+        assert d.wake >= 0
+        assert Host.next(mut d) is .None
+        let .Some(agent) = d.agent else { return }
+        on_changed(agent, Mac.sel(c"changed:"), .None)
+        on_reopen(agent, Mac.sel(c"reopen:reply:"), .None, .None)
+        push(agent, DROP, std.bytes.of_str("/tmp/é.png"))
+        assert Host.next(mut d) == .Some(.System)
+        assert Host.next(mut d) == .Some(.Reopen)
+        assert Host.next(mut d) == .Some(.Dropped { path: "/tmp/é.png" })
+        assert Host.next(mut d) is .None
+        // Traps if AppKit has no such thing.
+        assert Host.look().accent is .Some(_)
+        let _ = cocoa.pooled({ => picture_files(Mac.clipboard(Mac.pasteboard_class())) })
+        let _ = Host.clipboard_image("/dev/null/nowhere.png")
+        assert !Host.to_png("/nowhere.png", "/nowhere/either.png")
+        let made = "/tmp/margin-desk-test.png"
+        assert Host.to_png("/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/ToolbarInfo.icns", made)
+    }
+}
+
+test "a shortcut can be taken and changed" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { Host.Live, cocoa.Objc, Mac } {
+        let d = Host.start()
+        // Control, option, command and F19, then F18.
+        assert Host.hotkey(mut d, 80, 0x1900)
+        assert Host.hotkey(mut d, 79, 0x1900)
+        assert d.hotkeys == 2
+    }
+}

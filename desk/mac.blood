@@ -1,0 +1,488 @@
+//! AppKit and Carbon, for what `ui` does not reach. Everything runs on the main thread.
+
+namespace desk
+
+/// A selector. Also a key to associate objects by.
+@repr(transparent) @derive(Copy)
+pub struct Sel { priv raw: u64 }
+
+@repr(C) @derive(Copy)
+struct Spot { x: f64, y: f64 }
+@repr(C) @derive(Copy)
+struct Box { x: f64, y: f64, w: f64, h: f64 }
+@repr(C) @derive(Copy)
+struct HotKeyId { signature: u32 = 0, id: u32 = 0 }
+@repr(C) @derive(Copy)
+struct EventSpec { class: u32, kind: u32 }
+
+@target(os: "macos")
+pub extern service Mac {
+    // pkg/ui/mac/shell_mac.m
+    fn window(ui_host: u64) -> Option<cocoa.Obj> = "blood_mac_nswindow";
+
+    // The runtime
+    fn sel(name: std.ffi.CStr) -> Sel = "sel_registerName";
+    fn allocate_class(parent: cocoa.Obj, name: std.ffi.CStr, extra: u64) -> cocoa.Obj = "objc_allocateClassPair";
+    fn register_class(cls: cocoa.Obj) = "objc_registerClassPair";
+    fn find_class(name: std.ffi.CStr) -> Option<cocoa.Obj> = "objc_getClass";
+    fn add_action(cls: cocoa.Obj, s: Sel, imp: std.ffi.CFn<fn(cocoa.Obj, Sel, Option<cocoa.Obj>) -> ()>, types: std.ffi.CStr) -> u8 = "class_addMethod";
+    fn add_reopen(cls: cocoa.Obj, s: Sel, imp: std.ffi.CFn<fn(cocoa.Obj, Sel, Option<cocoa.Obj>, Option<cocoa.Obj>) -> ()>, types: std.ffi.CStr) -> u8 = "class_addMethod";
+    fn add_web(cls: cocoa.Obj, s: Sel, imp: std.ffi.CFn<fn(cocoa.Obj, Sel, cocoa.Obj, cocoa.Obj, Option<cocoa.Obj>) -> ()>, types: std.ffi.CStr) -> u8 = "class_addMethod";
+    fn add_hit_test(cls: cocoa.Obj, s: Sel, imp: std.ffi.CFn<fn(cocoa.Obj, Sel, f64, f64) -> Option<cocoa.Obj>>, types: std.ffi.CStr) -> u8 = "class_addMethod";
+    fn add_question(cls: cocoa.Obj, s: Sel, imp: std.ffi.CFn<fn(cocoa.Obj, Sel, cocoa.Obj) -> u64>, types: std.ffi.CStr) -> u8 = "class_addMethod";
+    fn associate(o: cocoa.Obj, key: Sel, value: cocoa.Obj, policy: u64) = "objc_setAssociatedObject";
+    fn associated(o: cocoa.Obj, key: Sel) -> Option<cocoa.Obj> = "objc_getAssociatedObject";
+    @objc_class("NSObject") fn object_class() -> cocoa.Obj;
+    @objc("new") fn new(cls: cocoa.Obj) -> cocoa.Obj;
+
+    // Callbacks
+    @c_symbol("margin_desk_menu") fn menu_cb() -> std.ffi.CFn<fn(cocoa.Obj, Sel, Option<cocoa.Obj>) -> ()>;
+    @c_symbol("margin_desk_changed") fn changed_cb() -> std.ffi.CFn<fn(cocoa.Obj, Sel, Option<cocoa.Obj>) -> ()>;
+    @c_symbol("margin_desk_received") fn received_cb() -> std.ffi.CFn<fn(cocoa.Obj, Sel, cocoa.Obj, cocoa.Obj, Option<cocoa.Obj>) -> ()>;
+    @c_symbol("margin_desk_fetched") fn fetched_cb() -> std.ffi.CFn<fn(cocoa.Obj, Sel, cocoa.Obj, cocoa.Obj, Option<cocoa.Obj>) -> ()>;
+    @c_symbol("margin_desk_reopen") fn reopen_cb() -> std.ffi.CFn<fn(cocoa.Obj, Sel, Option<cocoa.Obj>, Option<cocoa.Obj>) -> ()>;
+    @c_symbol("margin_desk_hit_test") fn hit_test_cb() -> std.ffi.CFn<fn(cocoa.Obj, Sel, f64, f64) -> Option<cocoa.Obj>>;
+    @c_symbol("margin_desk_drag") fn drag_cb() -> std.ffi.CFn<fn(cocoa.Obj, Sel, cocoa.Obj) -> u64>;
+    @c_symbol("margin_desk_drop") fn drop_cb() -> std.ffi.CFn<fn(cocoa.Obj, Sel, cocoa.Obj) -> u64>;
+    @c_symbol("margin_desk_hotkey") fn hotkey_cb() -> std.ffi.CFn<fn(Option<cocoa.Obj>, cocoa.Obj, cocoa.Obj) -> i32>;
+
+    // Carbon
+    fn event_target() -> cocoa.Obj = "GetApplicationEventTarget";
+    fn install_handler(target: cocoa.Obj, handler: std.ffi.CFn<fn(Option<cocoa.Obj>, cocoa.Obj, cocoa.Obj) -> i32>, n: u64, spec: EventSpec, context: cocoa.Obj, out: Option<cocoa.Obj>) -> i32 = "InstallEventHandler";
+    fn event_hotkey(event: cocoa.Obj, name: u32, kind: u32, actual: Option<cocoa.Obj>, n: u64, actual_n: Option<cocoa.Obj>, mut out: HotKeyId) -> i32 = "GetEventParameter";
+    fn register_hotkey(code: u32, mods: u32, move id: HotKeyId, target: cocoa.Obj, options: u32, mut out: Option<cocoa.Obj>) -> i32 = "RegisterEventHotKey";
+    fn unregister_hotkey(hotkey: cocoa.Obj) -> i32 = "UnregisterEventHotKey";
+
+    // Foundation
+    @objc_class("NSMutableArray") fn array_class() -> cocoa.Obj;
+    @objc("arrayWithObject:") fn array_of(cls: cocoa.Obj, o: cocoa.Obj) -> cocoa.Obj;
+    @objc("addObject:") fn push(list: cocoa.Obj, o: cocoa.Obj);
+    @objc("count") fn count(list: cocoa.Obj) -> u64;
+    @objc("objectAtIndex:") fn at(list: cocoa.Obj, i: u64) -> cocoa.Obj;
+    @objc("removeObjectAtIndex:") fn remove(list: cocoa.Obj, i: u64);
+    @objc_class("NSMutableDictionary") fn map_class() -> cocoa.Obj;
+    @objc("dictionary") fn map(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc("setObject:forKey:") fn put(map: cocoa.Obj, value: cocoa.Obj, key: cocoa.Obj);
+    @objc_class("NSNumber") fn number_class() -> cocoa.Obj;
+    @objc("numberWithBool:") fn yes_no(cls: cocoa.Obj, v: bool) -> cocoa.Obj;
+    @objc_class("NSData") fn data_class() -> cocoa.Obj;
+    @objc("dataWithBytes:length:") fn data(cls: cocoa.Obj, @ptr bytes: [u8], n: u64) -> cocoa.Obj;
+    @objc("dataWithContentsOfFile:") fn data_of_file(cls: cocoa.Obj, path: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc("dataWithContentsOfURL:") fn data_of_url(cls: cocoa.Obj, url: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc("bytes") fn data_bytes(d: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc("length") fn data_len(d: cocoa.Obj) -> u64;
+    @objc("writeToFile:atomically:") fn write_file(d: cocoa.Obj, path: cocoa.Obj, whole: bool) -> u8;
+    @objc_class("NSPipe") fn pipe_class() -> cocoa.Obj;
+    @objc("fileHandleForReading") fn read_end(pipe: cocoa.Obj) -> cocoa.Obj;
+    @objc("fileHandleForWriting") fn write_end(pipe: cocoa.Obj) -> cocoa.Obj;
+    @objc("fileDescriptor") fn descriptor(end: cocoa.Obj) -> i32;
+    @objc("readDataOfLength:") fn read(end: cocoa.Obj, n: u64) -> cocoa.Obj;
+    @objc("writeData:") fn write(end: cocoa.Obj, d: cocoa.Obj);
+    @objc_class("NSURL") fn url_class() -> cocoa.Obj;
+    @objc("fileURLWithPath:") fn file_url(cls: cocoa.Obj, path: cocoa.Obj) -> cocoa.Obj;
+    @objc("URLWithString:") fn url(cls: cocoa.Obj, s: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc("path") fn path(url: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc_class("NSUserDefaults") fn defaults_class() -> cocoa.Obj;
+    @objc("standardUserDefaults") fn defaults(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc("stringForKey:") fn setting(defaults: cocoa.Obj, key: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc_class("NSNotificationCenter") fn center_class() -> cocoa.Obj;
+    @objc_class("NSDistributedNotificationCenter") fn far_center_class() -> cocoa.Obj;
+    @objc("defaultCenter") fn center(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc("addObserver:selector:name:object:") fn observe(center: cocoa.Obj, who: cocoa.Obj, s: Sel, name: cocoa.Obj, of: Option<cocoa.Obj>);
+    @objc_class("NSAppleEventManager") fn events_class() -> cocoa.Obj;
+    @objc("sharedAppleEventManager") fn events(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc("setEventHandler:andSelector:forEventClass:andEventID:") fn handle_event(events: cocoa.Obj, who: cocoa.Obj, s: Sel, class: u32, id: u32);
+
+    // The web
+    @objc_class("NSURLSessionConfiguration") fn session_options_class() -> cocoa.Obj;
+    @objc("ephemeralSessionConfiguration") fn session_options(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc("setTimeoutIntervalForRequest:") fn set_timeout(options: cocoa.Obj, seconds: f64);
+    @objc_class("NSURLSession") fn session_class() -> cocoa.Obj;
+    @objc_class("NSOperationQueue") fn queue_class() -> cocoa.Obj;
+    @objc("mainQueue") fn main_queue(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc("sessionWithConfiguration:delegate:delegateQueue:") fn session(cls: cocoa.Obj, options: cocoa.Obj, delegate: cocoa.Obj, queue: cocoa.Obj) -> cocoa.Obj;
+    @objc("dataTaskWithURL:") fn data_task(session: cocoa.Obj, url: cocoa.Obj) -> cocoa.Obj;
+    @objc("response") fn response(task: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc_class("NSMutableData") fn growing_class() -> cocoa.Obj;
+    @objc("appendData:") fn append(to: cocoa.Obj, d: cocoa.Obj);
+    @objc("resume") fn resume(task: cocoa.Obj);
+    @objc("finishTasksAndInvalidate") fn finish(session: cocoa.Obj);
+    @objc("statusCode") fn status_code(answer: cocoa.Obj) -> i64;
+
+    // AppKit
+    @objc_class("NSApplication") fn app_class() -> cocoa.Obj;
+    @objc("sharedApplication") fn shared_app(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc("activateIgnoringOtherApps:") fn activate(app: cocoa.Obj, all: bool);
+    @objc("orderFrontCharacterPalette:") fn character_palette(app: cocoa.Obj, from: Option<cocoa.Obj>);
+    @objc_class("NSWorkspace") fn workspace_class() -> cocoa.Obj;
+    @objc("sharedWorkspace") fn shared_workspace(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc("notificationCenter") fn workspace_center(w: cocoa.Obj) -> cocoa.Obj;
+    @objc("openURL:") fn open_url(w: cocoa.Obj, url: cocoa.Obj) -> u8;
+    @objc("accessibilityDisplayShouldReduceTransparency") fn less_transparency(w: cocoa.Obj) -> u8;
+    @objc("accessibilityDisplayShouldReduceMotion") fn less_motion(w: cocoa.Obj) -> u8;
+    @objc_class("NSColor") fn color_class() -> cocoa.Obj;
+    @objc("controlAccentColor") fn accent(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc_class("NSColorSpace") fn color_space_class() -> cocoa.Obj;
+    @objc("sRGBColorSpace") fn srgb(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc("colorUsingColorSpace:") fn color_in(c: cocoa.Obj, space: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc("redComponent") fn red(c: cocoa.Obj) -> f64;
+    @objc("greenComponent") fn green(c: cocoa.Obj) -> f64;
+    @objc("blueComponent") fn blue(c: cocoa.Obj) -> f64;
+    @objc_class("NSStatusBar") fn status_bar_class() -> cocoa.Obj;
+    @objc("systemStatusBar") fn status_bar(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc("statusItemWithLength:") fn new_item(bar: cocoa.Obj, w: f64) -> cocoa.Obj;
+    @objc("button") fn button(item: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc("setImage:") fn set_image(button: cocoa.Obj, image: cocoa.Obj);
+    @objc_class("NSImage") fn image_class() -> cocoa.Obj;
+    @objc("imageWithSystemSymbolName:accessibilityDescription:") fn symbol(cls: cocoa.Obj, name: cocoa.Obj, says: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc("setTemplate:") fn set_template(image: cocoa.Obj, on: bool);
+    @objc_class("NSMenu") fn menu_class() -> cocoa.Obj;
+    @objc("setMenu:") fn set_menu(item: cocoa.Obj, menu: cocoa.Obj);
+    @objc("menu") fn menu(item: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc_class("NSMenuItem") fn menu_item_class() -> cocoa.Obj;
+    @objc("separatorItem") fn separator(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc("addItem:") fn add_item(menu: cocoa.Obj, item: cocoa.Obj);
+    @objc("addItemWithTitle:action:keyEquivalent:") fn add_titled(menu: cocoa.Obj, title: cocoa.Obj, action: Sel, key: cocoa.Obj) -> cocoa.Obj;
+    @objc("itemWithTag:") fn tagged(menu: cocoa.Obj, tag: i64) -> Option<cocoa.Obj>;
+    @objc("setTarget:") fn set_target(item: cocoa.Obj, target: cocoa.Obj);
+    @objc("setTag:") fn set_tag(item: cocoa.Obj, tag: i64);
+    @objc("tag") fn tag(item: cocoa.Obj) -> i64;
+    @objc("setKeyEquivalent:") fn set_key(item: cocoa.Obj, key: cocoa.Obj);
+    @objc("setKeyEquivalentModifierMask:") fn set_key_mods(item: cocoa.Obj, mods: u64);
+    @objc_class("NSOpenPanel") fn open_panel_class() -> cocoa.Obj;
+    @objc("openPanel") fn open_panel(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc("setCanChooseFiles:") fn set_files(panel: cocoa.Obj, on: bool);
+    @objc("setCanChooseDirectories:") fn set_folders(panel: cocoa.Obj, on: bool);
+    @objc("setCanCreateDirectories:") fn set_new_folder(panel: cocoa.Obj, on: bool);
+    @objc("setAllowsMultipleSelection:") fn set_many(panel: cocoa.Obj, on: bool);
+    @objc("setAllowedContentTypes:") fn set_types(panel: cocoa.Obj, types: cocoa.Obj);
+    @objc("setPrompt:") fn set_prompt(panel: cocoa.Obj, prompt: cocoa.Obj);
+    @objc("setLevel:") fn set_level(panel: cocoa.Obj, level: i64);
+    @objc("URL") fn chosen(panel: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc("runModal") fn run_modal(panel: cocoa.Obj) -> i64;
+    @objc_class("UTType") fn type_class() -> cocoa.Obj;
+    @objc("typeWithIdentifier:") fn type_named(cls: cocoa.Obj, id: cocoa.Obj) -> cocoa.Obj;
+    @objc_class("NSPasteboard") fn pasteboard_class() -> cocoa.Obj;
+    @objc("generalPasteboard") fn clipboard(cls: cocoa.Obj) -> cocoa.Obj;
+    @objc("readObjectsForClasses:options:") fn read_objects(board: cocoa.Obj, classes: cocoa.Obj, options: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc("dataForType:") fn data_for(board: cocoa.Obj, kind: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc("draggingPasteboard") fn dragged(info: cocoa.Obj) -> cocoa.Obj;
+    @objc_class("NSBitmapImageRep") fn bitmap_class() -> cocoa.Obj;
+    @objc("imageRepWithData:") fn bitmap(cls: cocoa.Obj, d: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc("representationUsingType:properties:") fn encode(bitmap: cocoa.Obj, kind: u64, properties: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc_class("NSView") fn view_class() -> cocoa.Obj;
+    @objc("initWithFrame:") fn init_view(v: cocoa.Obj, move frame: Box) -> cocoa.Obj;
+    @objc("bounds") fn bounds(v: cocoa.Obj) -> Box;
+    @objc("contentView") fn content(window: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc("setAutoresizingMask:") fn set_stretch(v: cocoa.Obj, mask: u64);
+    @objc("registerForDraggedTypes:") fn accept(v: cocoa.Obj, types: cocoa.Obj);
+    @objc("addSubview:positioned:relativeTo:") fn add_view(root: cocoa.Obj, v: cocoa.Obj, place: i64, to: Option<cocoa.Obj>);
+    @objc_class("NSEvent") fn event_class() -> cocoa.Obj;
+    @objc("mouseLocation") fn mouse(cls: cocoa.Obj) -> Spot;
+    @objc("frame") fn frame(window: cocoa.Obj) -> Box;
+}
+
+const MENU: u8 = 1
+const SYSTEM: u8 = 2
+const IMAGE: u8 = 3
+const FOLDER: u8 = 4
+const DROP: u8 = 5
+const FETCHED: u8 = 6
+const REOPEN: u8 = 7
+const HOTKEY: u8 = 8
+
+/// 'mrgn', our mark on a hot key.
+const SIGNATURE: u32 = 0x6D72676E
+/// An association that keeps its object.
+const KEEPS: u64 = 1
+
+// ---- events ----------------------------------------------------------------------------------------
+
+/// Queues an event at the agent and wakes the app's loop.
+fn push(agent: cocoa.Obj, kind: u8, said: [u8]) needs { cocoa.Objc, Mac } {
+    let .Some(queue) = Mac.associated(agent, Mac.sel(c"queue")) else { return }
+    let .Some(pipe) = Mac.associated(agent, Mac.sel(c"pipe")) else { return }
+    let event: Vec<u8> = [kind]
+    event.push_bytes(said)
+    Mac.push(queue, Mac.data(Mac.data_class(), event, event.len()))
+    Mac.write(Mac.write_end(pipe), Mac.data(Mac.data_class(), [kind], 1))
+}
+
+fn pop(agent: cocoa.Obj) -> Option<Event> needs { cocoa.Objc, Mac } {
+    let .Some(queue) = Mac.associated(agent, Mac.sel(c"queue")) else { return .None }
+    let .Some(pipe) = Mac.associated(agent, Mac.sel(c"pipe")) else { return .None }
+    if Mac.count(queue) == 0 { return .None }
+    // One byte in the pipe for each event in the queue, so this never waits.
+    let _ = Mac.read(Mac.read_end(pipe), 1)
+    let event = contents(Mac.at(queue, 0))
+    Mac.remove(queue, 0)
+    parse_event(event)
+}
+
+fn contents(d: cocoa.Obj) -> Vec<u8> needs { cocoa.Objc, Mac } { cocoa.bytes(Mac.data_bytes(d), Mac.data_len(d)) }
+
+@target(os: "macos")
+@c_fn("margin_desk_menu")
+pub fn on_menu(this: cocoa.Obj, _cmd: Sel, item: Option<cocoa.Obj>) {
+    provide { cocoa.Objc, Mac } {
+        if item is .Some(item) { push(this, MENU, [Mac.tag(item).to_u8()]) }
+    }
+}
+
+@target(os: "macos")
+@c_fn("margin_desk_changed")
+pub fn on_changed(this: cocoa.Obj, _cmd: Sel, _note: Option<cocoa.Obj>) {
+    provide { cocoa.Objc, Mac } { push(this, SYSTEM, []) }
+}
+
+@target(os: "macos")
+@c_fn("margin_desk_reopen")
+pub fn on_reopen(this: cocoa.Obj, _cmd: Sel, _event: Option<cocoa.Obj>, _reply: Option<cocoa.Obj>) {
+    provide { cocoa.Objc, Mac } { push(this, REOPEN, []) }
+}
+
+@target(os: "macos")
+@c_fn("margin_desk_hotkey")
+pub fn on_hotkey(_next: Option<cocoa.Obj>, event: cocoa.Obj, agent: cocoa.Obj) -> i32 {
+    // Not ours: eventNotHandledErr.
+    let pass: i32 = - 9874
+    provide { cocoa.Objc, Mac } {
+        let id = HotKeyId {}
+        // The direct object, '----', as a hot key's id, 'hkid'.
+        if Mac.event_hotkey(event, 0x2D2D2D2D, 0x686B6964, .None, 8, .None, mut id) != 0 { return pass }
+        if id.signature != SIGNATURE { return pass }
+        push(agent, HOTKEY, [])
+        0
+    }
+}
+
+// ---- the menu bar ----------------------------------------------------------------------------------
+
+fn start() -> Desk needs { cocoa.Objc, Mac } {
+    let app = Mac.shared_app(Mac.app_class())
+    let _ = app
+    let agent = Mac.new(agent_class())
+    let pipe = Mac.new(Mac.pipe_class())
+    let queue = Mac.new(Mac.array_class())
+    Mac.associate(agent, Mac.sel(c"queue"), queue, KEEPS)
+    Mac.associate(agent, Mac.sel(c"pipe"), pipe, KEEPS)
+    cocoa.drop_all([queue, pipe])
+    let changed = Mac.sel(c"changed:")
+    Mac.observe(Mac.center(Mac.far_center_class()), agent, changed, cocoa.string("AppleInterfaceThemeChangedNotification"), .None)
+    Mac.observe(Mac.center(Mac.center_class()), agent, changed, cocoa.constant(c"NSSystemColorsDidChangeNotification"), .None)
+    let workspace = Mac.workspace_center(Mac.shared_workspace(Mac.workspace_class()))
+    Mac.observe(workspace, agent, changed, cocoa.constant(c"NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification"), .None)
+    // The core event 'aevt', reopen 'rapp'.
+    Mac.handle_event(Mac.events(Mac.events_class()), agent, Mac.sel(c"reopen:reply:"), 0x61657674, 0x72617070)
+    // Keyboard events, 'keyb', of a hot key pressed.
+    let _ = Mac.install_handler(Mac.event_target(), Mac.hotkey_cb(), 1, EventSpec { class: 0x6B657962, kind: 5 }, agent, .None)
+    Desk { wake: Mac.descriptor(Mac.read_end(pipe)), agent: .Some(agent) }
+}
+
+fn agent_class() -> cocoa.Obj needs { Mac } {
+    if Mac.find_class(c"MarginDesk") is .Some(there) { return there }
+    let cls = Mac.allocate_class(Mac.object_class(), c"MarginDesk", 0)
+    let _ = Mac.add_action(cls, Mac.sel(c"menu:"), Mac.menu_cb(), c"v@:@")
+    let _ = Mac.add_action(cls, Mac.sel(c"changed:"), Mac.changed_cb(), c"v@:@")
+    let _ = Mac.add_web(cls, Mac.sel(c"URLSession:dataTask:didReceiveData:"), Mac.received_cb(), c"v@:@@@")
+    let _ = Mac.add_web(cls, Mac.sel(c"URLSession:task:didCompleteWithError:"), Mac.fetched_cb(), c"v@:@@@")
+    let _ = Mac.add_reopen(cls, Mac.sel(c"reopen:reply:"), Mac.reopen_cb(), c"v@:@@")
+    Mac.register_class(cls)
+    cls
+}
+
+fn look() -> Look needs { cocoa.Objc, Mac } {
+    // The user's own choice: the app's effective appearance follows its theme instead.
+    let style = Mac.setting(Mac.defaults(Mac.defaults_class()), cocoa.string("AppleInterfaceStyle"))
+    let workspace = Mac.shared_workspace(Mac.workspace_class())
+    let accent = Mac.color_in(Mac.accent(Mac.color_class()), Mac.srgb(Mac.color_space_class()))
+    Look {
+        dark: cocoa.text(style) == "Dark"
+        accent: if accent is .Some(c) { .Some((Mac.red(c).to_f32(), Mac.green(c).to_f32(), Mac.blue(c).to_f32())) } else { .None }
+        reduce_transparency: Mac.less_transparency(workspace) != 0
+        reduce_motion: Mac.less_motion(workspace) != 0
+    }
+}
+
+fn make_item(agent: cocoa.Obj) -> cocoa.Obj needs { cocoa.Objc, Mac } {
+    // -2 is as wide as the bar is tall.
+    let item = cocoa.keep(Mac.new_item(Mac.status_bar(Mac.status_bar_class()), - 2.0))
+    let drop = Mac.symbol(Mac.image_class(), cocoa.string("drop.fill"), cocoa.string("Margin Blood"))
+    if drop is .Some(image) && Mac.button(item) is .Some(button) {
+        Mac.set_template(image, true)
+        Mac.set_image(button, image)
+    }
+    let menu = cocoa.Objc.autorelease(Mac.new(Mac.menu_class()))
+    add_row(menu, agent, "Show/Hide Margin", MENU_SHOW, "")
+    Mac.add_item(menu, Mac.separator(Mac.menu_item_class()))
+    add_row(menu, agent, "New Note", MENU_NEW, "n")
+    add_row(menu, agent, "Browse Notes", MENU_BROWSE, "p")
+    Mac.add_item(menu, Mac.separator(Mac.menu_item_class()))
+    add_row(menu, agent, "Blood Mode", MENU_BLOOD, "B")
+    add_row(menu, agent, "Settings…", MENU_SETTINGS, ",")
+    Mac.add_item(menu, Mac.separator(Mac.menu_item_class()))
+    add_row(menu, agent, "Quit Margin Blood", MENU_QUIT, "q")
+    Mac.set_menu(item, menu)
+    item
+}
+
+fn add_row(menu: cocoa.Obj, agent: cocoa.Obj, title: view str, tag: u8, key: view str) needs { cocoa.Objc, Mac } {
+    let row = Mac.add_titled(menu, cocoa.string(title), Mac.sel(c"menu:"), cocoa.string(key))
+    Mac.set_target(row, agent)
+    Mac.set_tag(row, tag.to_i64())
+}
+
+fn label_item(item: cocoa.Obj, key: view str, mods: u64) needs { cocoa.Objc, Mac } {
+    let .Some(menu) = Mac.menu(item) else { return }
+    let .Some(show) = Mac.tagged(menu, MENU_SHOW.to_i64()) else { return }
+    Mac.set_key(show, cocoa.string(key))
+    // Carbon's modifiers as AppKit's: command, shift, option, control.
+    let mask: u64 = 0
+    if mods & 0x100 != 0 { mask = mask | (1 << 20) }
+    if mods & 0x200 != 0 { mask = mask | (1 << 17) }
+    if mods & 0x800 != 0 { mask = mask | (1 << 19) }
+    if mods & 0x1000 != 0 { mask = mask | (1 << 18) }
+    Mac.set_key_mods(show, mask)
+}
+
+// ---- files and pictures ----------------------------------------------------------------------------
+
+fn choose(agent: cocoa.Obj, folder: bool) needs { cocoa.Objc, Mac } {
+    let panel = Mac.open_panel(Mac.open_panel_class())
+    Mac.set_files(panel, !folder)
+    Mac.set_folders(panel, folder)
+    Mac.set_new_folder(panel, folder)
+    Mac.set_many(panel, false)
+    if !folder {
+        let image = Mac.type_named(Mac.type_class(), cocoa.string("public.image"))
+        Mac.set_types(panel, Mac.array_of(Mac.array_class(), image))
+    }
+    Mac.set_prompt(panel, cocoa.string(if folder { "Choose" } else { "Insert" }))
+    // Over the note, which floats: NSModalPanelWindowLevel.
+    Mac.set_level(panel, 8)
+    Mac.activate(Mac.shared_app(Mac.app_class()), true)
+    // Waits here. 1 is NSModalResponseOK.
+    let url: Option<cocoa.Obj> = if Mac.run_modal(panel) == 1 { Mac.chosen(panel) } else { .None }
+    let path = if url is .Some(u) { cocoa.text(Mac.path(u)) } else { "" }
+    push(agent, if folder { FOLDER } else { IMAGE }, std.bytes.of_str(path))
+}
+
+/// The picture files on `board`, as URLs.
+fn picture_files(board: cocoa.Obj) -> Option<cocoa.Obj> needs { cocoa.Objc, Mac } {
+    let only = Mac.map(Mac.map_class())
+    Mac.put(only, Mac.yes_no(Mac.number_class(), true), cocoa.constant(c"NSPasteboardURLReadingFileURLsOnlyKey"))
+    let image = Mac.array_of(Mac.array_class(), cocoa.string("public.image"))
+    Mac.put(only, image, cocoa.constant(c"NSPasteboardURLReadingContentsConformToTypesKey"))
+    let files = Mac.read_objects(board, Mac.array_of(Mac.array_class(), Mac.url_class()), only)
+    if files is .Some(f) && Mac.count(f) > 0 { files } else { .None }
+}
+
+fn clipboard_picture() -> Option<cocoa.Obj> needs { cocoa.Objc, Mac } {
+    let board = Mac.clipboard(Mac.pasteboard_class())
+    if picture_files(board) is .Some(files) {
+        let d = Mac.data_of_url(Mac.data_class(), Mac.at(files, 0))
+        if d is .Some(_) { return d }
+    }
+    let png = Mac.data_for(board, cocoa.constant(c"NSPasteboardTypePNG"))
+    if png is .Some(_) { return png }
+    Mac.data_for(board, cocoa.constant(c"NSPasteboardTypeTIFF"))
+}
+
+fn write_png(picture: Option<cocoa.Obj>, to: view str) -> bool needs { cocoa.Objc, Mac } {
+    let .Some(d) = picture else { return false }
+    let .Some(bitmap) = Mac.bitmap(Mac.bitmap_class(), d) else { return false }
+    // 4 is PNG.
+    let .Some(png) = Mac.encode(bitmap, 4, Mac.map(Mac.map_class())) else { return false }
+    Mac.write_file(png, cocoa.string(to), true) != 0
+}
+
+// ---- drops -----------------------------------------------------------------------------------------
+
+/// Lays a view over the whole window that lets the pointer through and catches files.
+fn accept_drops(agent: cocoa.Obj, ui_host: u64) needs { cocoa.Objc, Mac } {
+    let .Some(window) = Mac.window(ui_host) else { return }
+    let .Some(root) = Mac.content(window) else { return }
+    let ours = Mac.sel(c"marginDrop")
+    if Mac.associated(root, ours) is .Some(_) { return }
+    let v = Mac.init_view(cocoa.Objc.alloc(drop_class()), Mac.bounds(root))
+    Mac.associate(v, Mac.sel(c"agent"), agent, KEEPS)
+    // Stretches both ways.
+    Mac.set_stretch(v, 18)
+    Mac.accept(v, Mac.array_of(Mac.array_class(), cocoa.constant(c"NSPasteboardTypeFileURL")))
+    Mac.add_view(root, v, 1, .None)
+    Mac.associate(root, ours, v, KEEPS)
+    cocoa.drop(v)
+}
+
+fn drop_class() -> cocoa.Obj needs { Mac } {
+    if Mac.find_class(c"MarginDrop") is .Some(there) { return there }
+    let cls = Mac.allocate_class(Mac.view_class(), c"MarginDrop", 0)
+    let _ = Mac.add_hit_test(cls, Mac.sel(c"hitTest:"), Mac.hit_test_cb(), c"@@:{CGPoint=dd}")
+    let _ = Mac.add_question(cls, Mac.sel(c"draggingEntered:"), Mac.drag_cb(), c"Q@:@")
+    let _ = Mac.add_question(cls, Mac.sel(c"performDragOperation:"), Mac.drop_cb(), c"B@:@")
+    Mac.register_class(cls)
+    cls
+}
+
+/// An NSPoint travels as two doubles.
+@target(os: "macos")
+@c_fn("margin_desk_hit_test")
+pub fn on_hit_test(_this: cocoa.Obj, _cmd: Sel, _x: f64, _y: f64) -> Option<cocoa.Obj> { .None }
+
+/// Copy, 1, for pictures; nothing else can be dropped.
+@target(os: "macos")
+@c_fn("margin_desk_drag")
+pub fn on_drag(_this: cocoa.Obj, _cmd: Sel, info: cocoa.Obj) -> u64 {
+    provide { cocoa.Objc, Mac } { if picture_files(Mac.dragged(info)) is .Some(_) { 1 } else { 0 } }
+}
+
+@target(os: "macos")
+@c_fn("margin_desk_drop")
+pub fn on_drop(this: cocoa.Obj, _cmd: Sel, info: cocoa.Obj) -> u64 {
+    provide { cocoa.Objc, Mac } {
+        let .Some(files) = picture_files(Mac.dragged(info)) else { return 0 }
+        let .Some(agent) = Mac.associated(this, Mac.sel(c"agent")) else { return 0 }
+        for i in 0..Mac.count(files) { push(agent, DROP, std.bytes.of_str(cocoa.text(Mac.path(Mac.at(files, i))))) }
+        1
+    }
+}
+
+// ---- the web ---------------------------------------------------------------------------------------
+
+/// More than this is not the answer we asked for.
+const LONGEST_BODY: u64 = 200_000
+
+/// The agent is the session's delegate, on the main queue.
+fn fetch(agent: cocoa.Obj, url: view str) needs { cocoa.Objc, Mac } {
+    let .Some(address) = Mac.url(Mac.url_class(), cocoa.string(url)) else { return }
+    let options = Mac.session_options(Mac.session_options_class())
+    Mac.set_timeout(options, 20.0)
+    let session = Mac.session(Mac.session_class(), options, agent, Mac.main_queue(Mac.queue_class()))
+    let task = Mac.data_task(session, address)
+    Mac.associate(task, Mac.sel(c"body"), cocoa.Objc.autorelease(Mac.new(Mac.growing_class())), KEEPS)
+    Mac.resume(task)
+    Mac.finish(session)
+}
+
+@target(os: "macos")
+@c_fn("margin_desk_received")
+pub fn on_received(_this: cocoa.Obj, _cmd: Sel, _session: cocoa.Obj, task: cocoa.Obj, part: Option<cocoa.Obj>) {
+    provide { cocoa.Objc, Mac } {
+        let .Some(body) = Mac.associated(task, Mac.sel(c"body")) else { return }
+        if part is .Some(d) && Mac.data_len(body) < LONGEST_BODY { Mac.append(body, d) }
+    }
+}
+
+@target(os: "macos")
+@c_fn("margin_desk_fetched")
+pub fn on_fetched(this: cocoa.Obj, _cmd: Sel, _session: cocoa.Obj, task: cocoa.Obj, error: Option<cocoa.Obj>) {
+    provide { cocoa.Objc, Mac } {
+        let answered = Mac.response(task) is .Some(a) && Mac.status_code(a) == 200
+        let body = Mac.associated(task, Mac.sel(c"body"))
+        if error is .None && answered && body is .Some(b) && Mac.data_len(b) < LONGEST_BODY {
+            push(this, FETCHED, contents(b))
+        } else {
+            push(this, FETCHED, [])
+        }
+    }
+}

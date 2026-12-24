@@ -19,6 +19,7 @@ pub extern service Objc {
     fn retain(o: Obj) -> Obj = "objc_retain";
     fn release(o: Obj) = "objc_release";
     fn copy_out(@ptr mut to: [u8], from: Obj, n: u64) -> Obj = "memcpy";
+    fn symbol(library: i64, name: std.ffi.CStr) -> Obj = "dlsym";
     @objc_class("NSString") fn string_class() -> Obj;
     @objc("alloc") fn alloc(cls: Obj) -> Obj;
     @objc("autorelease") fn autorelease(o: Obj) -> Obj;
@@ -64,4 +65,13 @@ pub fn bytes(from: Option<Obj>, n: u64) -> Vec<u8> needs { Objc } {
 pub fn why(error: Option<Obj>) -> str needs { Objc } {
     let .Some(e) = error else { return "no reason given" }
     text(Objc.description(e))
+}
+
+/// The object a framework's global constant holds, such as `NSPasteboardTypePNG`.
+pub fn constant(name: std.ffi.CStr) -> Obj needs { Objc } {
+    // -2 is RTLD_DEFAULT: whatever is loaded.
+    let at = bytes(.Some(Objc.symbol(- 2, name)), 8)
+    let raw: u64 = 0
+    for i in 0..8 { raw = raw | (at[i].to_u64() << (i * 8)) }
+    Obj { raw }
 }

@@ -31,6 +31,7 @@ enum Msg {
 /// The app with what the loop keeps next to it.
 struct Stage {
     app: App
+    desk: desk.Desk = desk.Desk {}
     clock: Clockwork = Clockwork {}
     inbox: Vec<Msg> = []
     /// The window waiting for the keyboard, and turns until it can take it.
@@ -55,8 +56,8 @@ struct Stage {
 
 pub fn main() needs { std.os.Libc } {
     provide {
-        std.sys.Host, notes.FileTimes.Live, ui.WindowHost, ui.MacUnsafeHost, desk.Host,
-        gore.Host.Live, cocoa.Objc, gore.Mtl, gore.Wgpu,
+        std.sys.Host, notes.FileTimes.Live, ui.WindowHost, ui.MacUnsafeHost,
+        desk.Host.Live, desk.Mac, gore.Host.Live, cocoa.Objc, gore.Mtl, gore.Wgpu,
     } {
         let args = std.os.args()
         let script: Option<str> = .None
@@ -91,12 +92,13 @@ fn start(script: Option<str>) needs {
     let r = if stage.staged { ui.app.Runner.open_headless<Win, Msg>() } else { ui.app.Runner.open<Win, Msg>() }
     defer r.close()
     set_faces(mut r)
-    let wake = if stage.staged { - 1 } else { desk.Host.start() }
+    if !stage.staged { stage.desk = desk.Host.start() }
+    let wake = stage.desk.wake
     stage.look()
     if !stage.staged {
-        let problem = register(stage.app.settings.hotkey)
+        let problem = register(mut stage.desk, stage.app.settings.hotkey)
         if problem is .Some(why) { std.sys.Stdio.eprintln("margin: $why") } else { stage.app.hotkey_live = true }
-        if prefs.rates_need_refresh(prefs.rates_file(), std.sys.Clock.wall()) { let _ = desk.Host.fetch(std.bytes.of_str(prefs.RATES_URL)) }
+        if prefs.rates_need_refresh(prefs.rates_file(), std.sys.Clock.wall()) { desk.Host.fetch(stage.desk, prefs.RATES_URL) }
     }
     while r.next(
         mut stage,
