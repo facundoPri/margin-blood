@@ -1,0 +1,13 @@
+/// `bench`: the engines timed against Margin's own, which are in Rust (`engine/`).
+Package {
+    name: "bench"
+    entry: "bench.engine.main"
+    caps: [.Fs, .Clock, .Env, .Process, .Net, .Stdio]
+    ffi: .Some { value: Ffi {} }
+    deps: [
+        Dep { name: "buffer" }
+        Dep { name: "calc" }
+        Dep { name: "markdown" }
+        Dep { name: "notes", caps: [.Clock, .Fs], allow_ffi: true }
+    ]
+}

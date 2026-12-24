@@ -7,3 +7,5 @@
 *.o
 *.obj
 dist/
+bench/**/raw*.tsv
+bench/engine/target/

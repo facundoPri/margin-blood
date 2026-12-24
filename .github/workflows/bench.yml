@@ -1,0 +1,45 @@
+name: Benchmarks
+
+# Against Margin 0.4.2, on one machine. By hand: it is slow, and a shared machine is noisy.
+on:
+  workflow_dispatch:
+    inputs:
+      apps: { description: The two apps, type: boolean, default: true }
+      engines: { description: The engines, type: boolean, default: true }
+      builds: { description: Clean builds, type: boolean, default: false }
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_INSTALLER: https://raw.githubusercontent.com/anomalyco/blood/37743b769c9addf5c6ed0357caede6d6e8979992/tools/install/install.sh
+
+jobs:
+  run:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          curl -fsSL -o "$RUNNER_TEMP/install.sh" "$BLOOD_INSTALLER"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.21
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          sw_vers
+          rustc --version
+      - run: blood pkg fetch
+      - run: scripts/bundle.sh
+      - if: inputs.engines
+        run: bench/engines.sh
+      - if: inputs.apps
+        run: bench/mac/run.sh
+      - if: inputs.builds
+        run: bench/builds.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: benchmarks
+          path: bench/**/raw*.tsv

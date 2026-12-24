@@ -1,0 +1,17 @@
+# The engines of Margin 0.4.2, timed the way bench/engine.blood times this repository's.
+[package]
+name = "engine"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+margin-calc = { git = "https://github.com/facundoPri/margin", rev = "a2a5b71" }
+margin-markdown = { git = "https://github.com/facundoPri/margin", rev = "a2a5b71" }
+margin-notes = { git = "https://github.com/facundoPri/margin", rev = "a2a5b71" }
+
+# Margin's own release profile.
+[profile.release]
+lto = "thin"
+codegen-units = 4
+[workspace]

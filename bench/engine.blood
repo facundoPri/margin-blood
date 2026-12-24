@@ -1,0 +1,102 @@
+//! What Margin does with a note, without the window. `engine/src/main.rs` is the same program over
+//! the Rust Margin: both print `name, nanoseconds per run, checksum of the answers`, and the
+//! checksums must match.
+
+namespace bench.engine
+
+const SAMPLES: u64 = 60
+const SAMPLE_NS: u64 = 20000000
+
+@overflow(wrap)
+fn fold(from: u64, bytes: [u8]) -> u64 {
+    let h = from
+    for i in 0..bytes.len() { h = (h ^ bytes[i].to_u64()) * 0x100000001b3 }
+    h
+}
+
+fn time(name: str, run: () -> u64) needs { std.sys.Stdio } {
+    let checksum = run()
+    let start = std.perf.now_ns()
+    let warm: u64 = 0
+    while std.perf.now_ns() - start < SAMPLE_NS * 5 {
+        checksum = run().black_box()
+        warm += 1
+    }
+    let each = (std.perf.now_ns() - start) / warm
+    let runs = std.num.max(SAMPLE_NS / std.num.max(each, 1), 1)
+    let samples: Vec<u64> = []
+    for _ in 0..SAMPLES {
+        let start = std.perf.now_ns()
+        for _ in 0..runs { let _ = run().black_box() }
+        samples.push((std.perf.now_ns() - start) / runs)
+    }
+    samples.sort_by { a, b => a.cmp(b) }
+    std.sys.Stdio.write_out("${name}\t${samples[SAMPLES / 2]}\t${checksum}\n") ?? ()
+}
+
+@overflow(wrap)
+fn marks(infos: [markdown.LineInfo]) -> u64 {
+    let h = infos.len()
+    for i in 0..infos.len() {
+        let info: view markdown.LineInfo = infos[i]
+        h = h * 31 + (info.content.start * 7 + info.content.end + info.indent + info.spans.len())
+    }
+    h
+}
+
+/// Everything a keystroke asks of the engines: read the markdown again, then every calculation.
+/// The same steps as `Editor.parse`.
+@overflow(wrap)
+fn keystroke(text: str, c: calc.Calculator) -> u64 {
+    let infos = markdown.parse_document(text)
+    let blocks = markdown.code_blocks(infos)
+    let lines: Vec<calc.LineInput> = []
+    let i: u64 = 0
+    for line in text.split("\n") {
+        let (kind, content) = buffer.calc_input(line, infos[i])
+        let kind = match kind {
+            .Math => calc.InputKind.Math
+            .Heading => calc.InputKind.Heading
+            .Ignore => calc.InputKind.Ignore
+        }
+        lines.push(calc.LineInput { text: content, kind })
+        i += 1
+    }
+    let results = c.evaluate(lines)
+    let h = marks(infos) ^ blocks.len()
+    for i in 0..results.len() {
+        h = if results[i] is .Some(r) { fold(h, r.display) } else { h + 1 }
+    }
+    h
+}
+
+@overflow(wrap)
+fn found(hits: [notes.SearchHit]) -> u64 {
+    let h: u64 = 7
+    for i in 0..hits.len() {
+        let hit: view notes.SearchHit = hits[i]
+        let word = hit.index ^ (hit.score.to_u64() << 20)
+        for b in 0..8u64 { h = (h ^ ((word >> (8 * b)) & 255)) * 0x100000001b3 }
+        if hit.snippet is .Some(s) { h = fold(h, s) }
+    }
+    h
+}
+
+pub fn main() needs { std.os.Libc } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let note = std.sys.Fs.read_text(args[0]) ?? ""
+        let long = note.clone()
+        for _ in 1..40u64 { long = "${long}\n${note}" }
+        let c = calc.Calculator.new(calc.Rates.fallback())
+        time("keystroke", { => keystroke(note, c) })
+        time("keystroke-long", { => keystroke(long, c) })
+        time("markdown-long", { => marks(markdown.parse_document(long)) })
+
+        let items: Vec<notes.SearchItem> = []
+        for i in 0..1000u64 {
+            items.push(notes.SearchItem { title: "Note ${i} of the trip", body: "${note}\nticket ${i * 7919 % 1000}" })
+        }
+        time("search", { => found(notes.search("ticket 42", items)) })
+    }
+}

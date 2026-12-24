@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: [site/**, bench/mac/**, "**.md", .github/workflows/bench.yml]
   pull_request:
 
 permissions:

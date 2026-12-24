@@ -1,1 +1,1 @@
-Workspace { toolchain: "0.0.21", members: ["buffer", "calc", "cocoa", "desk", "gore", "markdown", "notes", "prefs", "margin"] }
+Workspace { toolchain: "0.0.21", members: ["bench", "buffer", "calc", "cocoa", "desk", "gore", "markdown", "notes", "prefs", "margin"] }
