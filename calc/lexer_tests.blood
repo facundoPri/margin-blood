@@ -1,0 +1,46 @@
+namespace calc
+
+priv fn numbers_in(src: str) -> Option<Vec<f64>> {
+    let out: Vec<f64> = []
+    for t in lex(src)? {
+        if t.tok is .Num(v) { out.push(v) }
+    }
+    .Some(out)
+}
+
+test "number literals" {
+    let cases: [(str, Vec<f64>)] = [
+        ("42", [42.0]),
+        ("1,000,000", [1e6]),
+        ("1,234.5", [1234.5]),
+        ("1_000", [1000.0]),
+        (".5", [0.5]),
+        ("1e3", [1000.0]),
+        ("2.5E-2", [0.025]),
+        ("0x1F", [31.0]),
+        ("0b101", [5.0]),
+        ("0o17", [15.0]),
+        ("0xff_ff", [65535.0]),
+        ("1,2", [1.0, 2.0]),
+        ("1, 200", [1.0, 200.0]),
+        ("1,0000", [1.0, 0.0]),
+        ("1234,567", [1234.0, 567.0]),
+        ("2e", [2.0]),
+        ("5km", [5.0]),
+    ]
+    for (src, want) in cases { assert numbers_in(src) == .Some(want.clone()) }
+}
+
+test "rejects unknown characters" {
+    let cases: [str] = ["10:30", "don't", "a?b", "x & y", "5."]
+    for src in cases { assert lex(src) is .None }
+}
+
+test "words keep superscripts and Unicode" {
+    let words: Vec<str> = []
+    for t in lex("5 m² µm") ?? [] {
+        if t.tok == .Word { words.push(t.text.clone()) }
+    }
+    let want: Vec<str> = ["m²", "µm"]
+    assert words == want
+}

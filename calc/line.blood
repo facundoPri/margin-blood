@@ -1,0 +1,117 @@
+/// Line structure around the expression: comments, labels, assignments.
+namespace calc
+
+/// Words that act as operators or keywords, so they never start an operand.
+/// (`in` is excluded: on its own it is the inch.)
+priv fn is_operator_word(lower: str) -> bool {
+    match lower {
+        "to" | "as" | "into" | "of" | "on" | "off" | "what" | "is" | "plus" | "minus" | "times" => true
+        "multiplied" | "divided" | "divide" | "by" | "mod" | "per" => true
+        _ => false
+    }
+}
+
+/// Offset of the first non-space character at or after `from`; Unicode spaces count.
+priv fn skip_space(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if !std.text.is_whitespace(d.c) { break }
+        at += d.len
+    }
+    at
+}
+
+/// Removes `// comments` (at the start or after a space, so URLs stay intact) and `"quoted"`
+/// inline comments.
+priv fn strip_comments(text: str) -> str {
+    let end = comment_start(text)
+    let out: str = ""
+    let quoted = false
+    let at: u64 = 0
+    while at < end {
+        let next = at + std.text.decode_char(text, at).len
+        let c: view str = text[at..next]
+        if c == "\"" || c == "“" || c == "”" {
+            quoted = !quoted
+            out.push(" ")
+        } else if !quoted {
+            out.push(c)
+        }
+        at = next
+    }
+    out
+}
+
+/// Where the `//` comment begins, or the end of `text`.
+priv fn comment_start(text: str) -> u64 {
+    let after_space = true
+    let at: u64 = 0
+    while at < text.len() {
+        if after_space && byte_is(text, at, '/') && byte_is(text, at + 1, '/') { return at }
+        let d = std.text.decode_char(text, at)
+        after_space = std.text.is_whitespace(d.c)
+        at += d.len
+    }
+    at
+}
+
+/// Offset past a `Label:` prefix, or 0: letter-initial, colon followed by a space or the end.
+/// `10:30` and `https://…` are not labels.
+priv fn label_end(text: str) -> u64 {
+    let start = skip_space(text, 0)
+    if start == text.len() || !std.text.is_alphabetic(std.text.decode_char(text, start).c) { return 0 }
+    for i in start..text.len() {
+        if byte_is(text, i, '=') { return 0 }
+        if byte_is(text, i, ':') {
+            let rest = i + 1
+            return if rest == text.len() || skip_space(text, rest) > rest { rest } else { 0 }
+        }
+    }
+    0
+}
+
+/// A line's expression and, for `name = expr`, the name as lower-case words.
+priv struct Body {
+    name: Vec<str> = []
+    expr: str
+}
+
+/// Splits `text[from..]` at an assignment's `=`. `.None` when the line has an `=` but no valid variable name
+/// before it.
+priv fn body(text: str, from: u64) -> Option<Body> {
+    for i in from..text.len() {
+        if byte_is(text, i, '=') {
+            return .Some(Body { name: variable_name(text[from..i])?, expr: text[i + 1..].clone() })
+        }
+    }
+    .Some(Body { expr: text[from..].clone() })
+}
+
+/// A variable name: letter-initial words of letters, digits and `_`, or all-digit words after
+/// the first (`iPhone 15`), none of them reserved.
+priv fn variable_name(text: str) -> Option<Vec<str>> {
+    let words: Vec<str> = []
+    let at = skip_space(text, 0)
+    while at < text.len() {
+        let end = word_end(text, at)
+        let next = skip_space(text, end)
+        if end == at || (next == end && end < text.len()) { return .None }
+        let word: view str = text[at..end]
+        let first = std.text.decode_char(text, at).c
+        let digits = !words.is_empty() && all_digits(word)
+        if !digits && !std.text.is_alphabetic(first) && first != '_' { return .None }
+        let lower = lower_str(word)
+        if lower == "in" || is_operator_word(lower) { return .None }
+        words.push(lower)
+        at = next
+    }
+    if words.is_empty() { .None } else { .Some(words) }
+}
+
+priv fn all_digits(s: str) -> bool {
+    for i in 0..s.len() {
+        if !digit_at(s, i) { return false }
+    }
+    true
+}

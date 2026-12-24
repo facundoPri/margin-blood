@@ -1,0 +1,164 @@
+/// Values and their arithmetic: plain numbers, quantities and percents.
+namespace calc
+
+pub struct Quantity {
+    /// Magnitude in `unit` (not in base units).
+    v: f64
+    unit: Unit
+}
+
+pub enum Value {
+    Qty(Quantity)
+    /// A percentage as a fraction: `20%` is `Pct(0.2)`.
+    Pct(f64)
+}
+
+pub fn Value.num(v: f64) -> Value { .Qty(Quantity { v, unit: Unit {} }) }
+
+pub fn Value.qty(v: f64, unit: Unit) -> Value { .Qty(Quantity { v, unit: unit.clone() }) }
+
+/// The magnitude of a unitless quantity.
+pub fn Value.plain(x: Value) -> Option<f64> {
+    if x is .Qty(q) && q.unit.is_none() { .Some(q.v) } else { .None }
+}
+
+/// `.None` unless the magnitude is finite (NaN and infinity are errors).
+priv fn finite(move x: Value) -> Option<Value> {
+    let v = match x {
+        .Qty(q) => q.v
+        .Pct(p) => p
+    }
+    if v.is_finite() { .Some(x) } else { .None }
+}
+
+/// The magnitude of `q` in `to`. A plain number simply takes the unit.
+priv fn convert(q: Quantity, to: Unit) -> Option<f64> {
+    if q.unit.is_none() { return .Some(q.v) }
+    if q.unit.dim() != to.dim() { return .None }
+    let base = q.v * q.unit.factor() + q.unit.offset()
+    .Some((base - to.offset()) / to.factor())
+}
+
+/// `a + b` (or `a - b`). Units convert to the left operand's unit; a plain number adopts the
+/// other side's unit; `x ± p%` scales `x`.
+priv fn add(a: Value, b: Value, subtract: bool) -> Option<Value> {
+    let s: f64 = if subtract { -1.0 } else { 1.0 }
+    finite(match a {
+        .Qty(x) => match b {
+            .Qty(y) => if y.unit.is_none() {
+                Value.qty(x.v + s * y.v, x.unit)
+            } else if x.unit.is_none() {
+                Value.qty(x.v + s * y.v, y.unit)
+            } else {
+                Value.qty(x.v + s * convert(y, x.unit)?, x.unit)
+            }
+            .Pct(p) => Value.qty(x.v * (1.0 + s * p), x.unit)
+        }
+        .Pct(p) => match b {
+            .Pct(q) => .Pct(p + s * q)
+            .Qty(_) => return .None
+        }
+    })
+}
+
+priv fn product(a: Quantity, b: Quantity, divide: bool) -> Option<Quantity> {
+    let bv = b.v
+    let bu = b.unit.clone()
+    if a.unit.lone() is .Some(x) && b.unit.lone() is .Some(y) && same_dim_ratio(y, x) is .Some(ratio) {
+        bv *= ratio
+        bu = a.unit.clone()
+    }
+    if divide && bv == 0.0 { return .None }
+    let unit = a.unit.combine(bu, if divide { -1 } else { 1 })?
+    let v = if divide { a.v / bv } else { a.v * bv }
+    if !unit.is_none() && unit.dim() == (Dim {}) { return .Some(Quantity { v: v * unit.factor(), unit: Unit {} }) }
+    .Some(Quantity { v, unit })
+}
+
+priv fn mul(a: Value, b: Value) -> Option<Value> {
+    finite(match a {
+        .Qty(x) => match b {
+            .Qty(y) => .Qty(product(x, y, false)?)
+            .Pct(p) => Value.qty(x.v * p, x.unit)
+        }
+        .Pct(p) => match b {
+            .Qty(y) => Value.qty(y.v * p, y.unit)
+            .Pct(q) => .Pct(p * q)
+        }
+    })
+}
+
+priv fn div(a: Value, b: Value) -> Option<Value> {
+    finite(match a {
+        .Qty(x) => match b {
+            .Qty(y) => .Qty(product(x, y, true)?)
+            .Pct(p) => Value.qty(x.v / nonzero(p)?, x.unit)
+        }
+        .Pct(p) => match b {
+            .Qty(_) => .Pct(p / nonzero(b.plain()?)?)
+            .Pct(q) => Value.num(p / nonzero(q)?)
+        }
+    })
+}
+
+priv fn nonzero(v: f64) -> Option<f64> { if v == 0.0 { .None } else { .Some(v) } }
+
+/// `a mod b`: the remainder keeps the sign of `a`.
+priv fn rem(a: Value, b: Value) -> Option<Value> {
+    let .Qty(x) = a else { return .None }
+    let .Qty(y) = b else { return .None }
+    if x.unit.is_none() && !y.unit.is_none() { return .None }
+    let d = nonzero(convert(y, x.unit)?)?
+    finite(Value.qty(x.v % d, x.unit))
+}
+
+priv fn pow(base: Value, exp: Value) -> Option<Value> {
+    let e = exp.plain()?
+    let .Qty(b) = base else { return .None }
+    if b.unit.is_none() { return finite(Value.num(b.v.pow(e))) }
+    if e.fract() != 0.0 || e.abs() > 9.0 { return .None }
+    let n = e.to_i8()
+    finite(Value.qty(powi(b.v, n), b.unit.powi(n)?))
+}
+
+/// `n!` for whole numbers up to 170 (beyond that `f64` overflows).
+priv fn factorial(x: Value) -> Option<Value> {
+    let n = x.plain()?
+    if n < 0.0 || n.fract() != 0.0 || n > 170.0 { return .None }
+    let out: f64 = 1.0
+    for k in 2..=n.to_u64() { out *= k.to_f64() }
+    .Some(Value.num(out))
+}
+
+priv fn neg(x: Value) -> Value {
+    match x {
+        .Qty(q) => Value.qty(-q.v, q.unit)
+        .Pct(p) => .Pct(-p)
+    }
+}
+
+/// `5%` is `Pct(0.05)`; only plain numbers can be percents.
+priv fn percent(x: Value) -> Option<Value> { .Some(.Pct(x.plain()? / 100.0)) }
+
+@derive(Copy, Eq)
+priv enum PercentOp {
+    /// `p% of x` = x·p
+    Of
+    /// `p% on x` = x·(1 + p)
+    On
+    /// `p% off x` = x·(1 − p)
+    Off
+}
+
+priv fn apply_percent(pct: Value, op: PercentOp, x: Value) -> Option<Value> {
+    let .Pct(p) = pct else { return .None }
+    let scale = match op {
+        .Of => p
+        .On => 1.0 + p
+        .Off => 1.0 - p
+    }
+    finite(match x {
+        .Qty(q) => Value.qty(q.v * scale, q.unit)
+        .Pct(q) => if op == .Of { .Pct(q * p) } else { return .None }
+    })
+}

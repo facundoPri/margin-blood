@@ -1,0 +1,180 @@
+/// Inline spans. Spans do not nest: the outermost construct wins and its inside is not styled
+/// further. `*`/`_` emphasis must not start or end inside a word, so `2*3*4` and
+/// `snake_case_name` stay plain.
+namespace markdown
+
+/// A parsed `[text](url)`, relative to the content.
+@derive(Copy)
+priv struct LinkAt {
+    bracket: u64
+    end: u64
+}
+
+@derive(Copy)
+priv struct Closing {
+    at: u64
+    style: InlineStyle
+}
+
+/// Parses inline spans of `line[content]`; ranges are relative to `line`.
+priv fn inline_spans(line: str, content: Range) -> Vec<InlineSpan> {
+    let spans: Vec<InlineSpan> = []
+    let text: view str = line[content.start..content.end]
+    let base = content.start
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '\\' {
+            i += escape_len(text, i)
+        } else if c == '`' {
+            let n = run_len(text, i)
+            if code_close(text, i + n, n) is .Some(close) {
+                spans.push(span_of(base, i, close + n, .Code, n))
+                i = close + n
+            } else {
+                i += n
+            }
+        } else if c == '[' {
+            if link_at(text, i) is .Some(l) {
+                let (s, e) = (base + i, base + l.end)
+                spans.push(InlineSpan {
+                    range: Range { start: s, end: e }
+                    style: .Link
+                    markers: [Range { start: s, end: s + 1 }, Range { start: base + l.bracket, end: e }]
+                })
+                i = l.end
+            } else {
+                i += 1
+            }
+        } else if c == '*' || c == '_' || c == '~' {
+            let n = run_len(text, i)
+            if delimited_close(text, i, n) is .Some(close) {
+                spans.push(span_of(base, i, close.at + n, close.style, n))
+                i = close.at + n
+            } else {
+                i += n
+            }
+        } else {
+            i += 1
+        }
+    }
+    spans
+}
+
+/// Span `start..end` (content-relative) with `n`-byte markers at both ends.
+priv fn span_of(base: u64, start: u64, end: u64, style: InlineStyle, n: u64) -> InlineSpan {
+    let (s, e) = (base + start, base + end)
+    InlineSpan { range: Range { start: s, end: e }, style, markers: [Range { start: s, end: s + n }, Range { start: e - n, end: e }] }
+}
+
+priv fn is_ascii_punct(b: u8) -> bool { b > 32 && b < 127 && !std.text.is_ascii_alnum(b) }
+
+priv fn escape_len(text: str, i: u64) -> u64 {
+    if i + 1 < text.len() && is_ascii_punct(text.byte(i + 1)) { 2 } else { 1 }
+}
+
+priv fn space_before(text: str, i: u64) -> bool {
+    i > 0 && std.text.is_whitespace(std.text.decode_char(text, std.text.char_start_before(text, i)).c)
+}
+
+priv fn word_before(text: str, i: u64) -> bool {
+    i > 0 && std.text.is_alphanumeric(std.text.decode_char(text, std.text.char_start_before(text, i)).c)
+}
+
+priv fn space_at(text: str, i: u64) -> bool {
+    i < text.len() && std.text.is_whitespace(std.text.decode_char(text, i).c)
+}
+
+priv fn word_at(text: str, i: u64) -> bool {
+    i < text.len() && std.text.is_alphanumeric(std.text.decode_char(text, i).c)
+}
+
+/// Start of the first backtick run of exactly `n` at or after `from`.
+priv fn code_close(text: str, from: u64, n: u64) -> Option<u64> {
+    let j = from
+    while j < text.len() {
+        if text.byte(j) == '`' {
+            let m = run_len(text, j)
+            if m == n { return .Some(j) }
+            j += m
+        } else {
+            j += 1
+        }
+    }
+    .None
+}
+
+/// Just past the code span opening at `j`, or past its backticks when it never closes.
+priv fn skip_code(text: str, j: u64) -> u64 {
+    let n = run_len(text, j)
+    if code_close(text, j + n, n) is .Some(close) { close + n } else { j + n }
+}
+
+/// `[text](url)` starting at `i`.
+priv fn link_at(text: str, i: u64) -> Option<LinkAt> {
+    let depth: u64 = 0
+    let j = i + 1
+    while true {
+        if j >= text.len() { return .None }
+        let b = text.byte(j)
+        if b == '\\' {
+            j += escape_len(text, j)
+        } else if b == '`' {
+            j = skip_code(text, j)
+        } else {
+            if b == '[' { depth += 1 }
+            if b == ']' {
+                if depth == 0 { break }
+                depth -= 1
+            }
+            j += 1
+        }
+    }
+    let bracket = j
+    if !byte_is(text, bracket + 1, '(') { return .None }
+    depth = 0
+    j = bracket + 2
+    while true {
+        if j >= text.len() { return .None }
+        let b = text.byte(j)
+        if b == '\\' {
+            j += escape_len(text, j)
+        } else {
+            if b == '(' { depth += 1 }
+            if b == ')' {
+                if depth == 0 { break }
+                depth -= 1
+            }
+            j += 1
+        }
+    }
+    .Some(LinkAt { bracket, end: j + 1 })
+}
+
+/// Closing run for an emphasis/strike opener of `n` delimiters at `i`.
+priv fn delimited_close(text: str, i: u64, n: u64) -> Option<Closing> {
+    let c = text.byte(i)
+    let strike = c == '~'
+    if strike && n != 2 || n > 3 { return .None }
+    let style: InlineStyle = if strike { .Strike } else if n == 1 { .Italic } else if n == 2 { .Bold } else { .BoldItalic }
+    // Left-flanking opener, not inside a word.
+    if i + n >= text.len() || space_at(text, i + n) || !strike && word_before(text, i) { return .None }
+    let j = i + n
+    while j < text.len() {
+        let b = text.byte(j)
+        if b == '\\' {
+            j += escape_len(text, j)
+        } else if b == '`' {
+            j = skip_code(text, j)
+        } else if b == '[' {
+            j = if link_at(text, j) is .Some(l) { l.end } else { j + 1 }
+        } else if b == c {
+            let m = run_len(text, j)
+            if m == n && !space_before(text, j) && (strike || !word_at(text, j + m)) { return .Some(Closing { at: j, style }) }
+            j += m
+        } else {
+            j += 1
+        }
+    }
+    .None
+}

@@ -1,0 +1,65 @@
+/// Block markers at the start of a line.
+namespace buffer
+
+@derive(Copy, Eq, Show)
+pub enum PrefixKind {
+    None
+    Heading(u8)
+    Bullet
+    Ordered
+    Task
+    Quote
+}
+
+/// The block marker at the start of a line: `indent` bytes of leading
+/// whitespace followed by `len` bytes of marker.
+@derive(Copy, Eq, Show)
+pub struct Prefix {
+    pub indent: u64
+    pub len: u64
+    pub kind: PrefixKind
+}
+
+pub fn parse_prefix(line: str) -> Prefix {
+    let indent = line.skip_bytes(0, { c => c == ' ' || c == '\t' })
+    let n = line.len() - indent
+    let none = Prefix { indent, len: 0, kind: .None }
+    if n == 0 { return none }
+    let first = line.byte(indent)
+    if first == '#' {
+        let hashes = line.skip_bytes(indent, { c => c == '#' }) - indent
+        if hashes <= 6 && byte_is(line, indent + hashes, ' ') {
+            return Prefix { indent, len: hashes + 1, kind: .Heading(hashes.to_u8()) }
+        }
+        return none
+    }
+    if (first == '-' || first == '*' || first == '+') && byte_is(line, indent + 1, ' ') {
+        if is_checkbox(line, indent + 2) {
+            return Prefix { indent, len: if n > 5 { 6 } else { 5 }, kind: .Task }
+        }
+        return Prefix { indent, len: 2, kind: .Bullet }
+    }
+    if first == '>' {
+        return Prefix { indent, len: if byte_is(line, indent + 1, ' ') { 2 } else { 1 }, kind: .Quote }
+    }
+    let stop = line.skip_bytes(indent, { c => c >= '0' && c <= '9' })
+    let digits = stop - indent
+    let marked = byte_is(line, stop, '.') || byte_is(line, stop, ')')
+    if digits >= 1 && digits <= 9 && marked && byte_is(line, stop + 1, ' ') {
+        return Prefix { indent, len: digits + 2, kind: .Ordered }
+    }
+    none
+}
+
+/// Whether the marker is a list item's.
+pub fn PrefixKind.is_list(k: PrefixKind) -> bool { k is .Bullet | .Ordered | .Task }
+
+priv fn byte_is(s: str, at: u64, c: u8) -> bool { at < s.len() && s.byte(at) == c }
+
+/// `[ ]`, `[x]` or `[X]` at `at`, ending the line or followed by a space.
+priv fn is_checkbox(s: str, at: u64) -> bool {
+    byte_is(s, at, '[')
+        && (byte_is(s, at + 1, ' ') || byte_is(s, at + 1, 'x') || byte_is(s, at + 1, 'X'))
+        && byte_is(s, at + 2, ']')
+        && (at + 3 == s.len() || byte_is(s, at + 3, ' '))
+}

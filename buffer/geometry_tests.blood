@@ -1,0 +1,138 @@
+/// Image sizes, EXIF orientation, overscroll and edge fades.
+namespace buffer
+
+priv const ON: Edges = Edges { top: 1.0, bottom: 1.0 }
+priv const OFF: Edges = Edges { top: 0.0, bottom: 0.0 }
+
+/// A 400 pt window with the 52 pt bar and the 54 pt pill inset.
+priv fn fade(strength: Edges) -> EdgeFade { EdgeFade.new(0.0, 400.0, Edges { top: 52.0, bottom: 54.0 }, strength) }
+
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.000001 }
+
+test "edge fades ramp softly to a floor at the physical edges" {
+    let full = fade(ON)
+    // Faint, never gone, out to both edges.
+    let faint: Vec<f32> = [0.0, 10.0, 26.0, 374.0, 390.0, 400.0]
+    for y in faint { assert near(full.alpha(y), FADE_FLOOR) }
+    // Opaque once clear of the bar and the pill.
+    assert full.alpha(52.0 + FADE_PAST_INSET) == 1.0
+    assert full.alpha(200.0) == 1.0
+    assert full.alpha(400.0 - 54.0 - FADE_PAST_INSET) == 1.0
+    // Under the bar, part way: in between.
+    let mid = full.alpha(41.0)
+    assert mid > FADE_FLOOR && mid < 0.6
+    // Smooth: monotonic, no step anywhere along the ramps.
+    let i: u32 = 0
+    while i < 800 {
+        let next = (i + 1).to_f32() * 0.5
+        let a = full.alpha(i.to_f32() * 0.5)
+        let b = full.alpha(next)
+        assert std.f32.abs(a - b) < 0.03
+        // The top ramp rises, the bottom ramp falls.
+        if next <= 200.0 { assert b >= a } else { assert b <= a }
+        i += 1
+    }
+}
+
+test "edge fades apply only while text is scrolled under them" {
+    let rest = fade(OFF)
+    // At the scroll top, nothing fades.
+    let ys: Vec<f32> = [0.0, 30.0, 200.0, 380.0, 400.0]
+    for y in ys { assert rest.alpha(y) == 1.0 }
+    let half = fade(Edges { top: 0.0, bottom: 0.5 })
+    assert half.alpha(0.0) == 1.0
+    assert near(half.alpha(400.0), 1.0 - 0.5 * (1.0 - FADE_FLOOR))
+}
+
+test "fade bands tile the whole editor on device pixels" {
+    assert fade_bands(fade(OFF), 0.0, 400.0, 2.0) == [Band { top: 0.0, bottom: 400.0, alpha: 1.0 }]
+    let bands = fade_bands(fade(ON), 0.0, 400.0, 2.0)
+    // From the physical top to the physical bottom, contiguous.
+    assert bands[0].top == 0.0
+    assert bands[bands.len() - 1].bottom == 400.0
+    for i in 1..bands.len() { assert bands[i - 1].bottom == bands[i].top }
+    let opaque: Vec<Band> = []
+    for band in bands {
+        assert band.top < band.bottom
+        assert band.alpha >= FADE_FLOOR - 0.000001 && band.alpha <= 1.0
+        // On device pixels.
+        assert std.f32.fract(band.top * 2.0) == 0.0
+        if band.alpha == 1.0 { opaque.push(band) }
+    }
+    assert opaque.len() == 1
+    assert opaque[0].top >= 52.0 && opaque[0].bottom <= 400.0 - 54.0
+}
+
+test "overscroll only for notes taller than the view" {
+    assert max_scroll(300.0, 400.0) == 0.0
+    assert max_scroll(1000.0, 300.0) == 800.0
+    // Short views still get the minimum room below the last line.
+    assert max_scroll(120.0, 60.0) == 60.0 + MIN_OVERSCROLL
+}
+
+test "images keep their aspect and fit the column" {
+    // A 2x screenshot shows at its point size when it fits.
+    assert fit_image(Pixels { width: 400, height: 200 }, 2.0, 348.0, 330.0) == Size { width: 200.0, height: 100.0 }
+    // Wide images shrink to the text width.
+    assert fit_image(Pixels { width: 1392, height: 696 }, 2.0, 348.0, 330.0) == Size { width: 348.0, height: 174.0 }
+    // Tall images are capped in height.
+    assert fit_image(Pixels { width: 200, height: 1320 }, 1.0, 348.0, 330.0) == Size { width: 50.0, height: 330.0 }
+    // Degenerate headers never divide by zero.
+    let tiny = fit_image(Pixels { width: 0, height: 0 }, 2.0, 348.0, 330.0)
+    assert tiny.width > 0.0 && tiny.height > 0.0
+}
+
+test "a chosen width keeps the aspect" {
+    let wide = Pixels { width: 400, height: 100 }
+    assert image_at_width(wide, 200.0, 348.0) == Size { width: 200.0, height: 50.0 }
+    // Capped at the column, still in ratio.
+    assert image_at_width(wide, 1000.0, 348.0) == Size { width: 348.0, height: 87.0 }
+    let tiny = image_at_width(Pixels { width: 0, height: 0 }, 10.0, 348.0)
+    assert tiny.width > 0.0 && tiny.height > 0.0
+}
+
+priv fn push_uint(mut out: Vec<u8>, v: u64, n: u64, big_endian: bool) {
+    for i in 0..n {
+        let shift = 8 * (if big_endian { n - 1 - i } else { i })
+        out.push(((v >> shift) & 255).to_u8())
+    }
+}
+
+/// A JPEG start with an EXIF orientation tag (`MM` or `II` order).
+priv fn jpeg_with_orientation(orientation: u64, big_endian: bool) -> Vec<u8> {
+    let app1: Vec<u8> = ['E', 'x', 'i', 'f', 0, 0]
+    let order: u8 = if big_endian { 'M' } else { 'I' }
+    app1.push(order)
+    app1.push(order)
+    push_uint(mut app1, 42, 2, big_endian)
+    push_uint(mut app1, 8, 4, big_endian)
+    push_uint(mut app1, 2, 2, big_endian)
+    // An unrelated tag first, then Orientation (SHORT, count 1).
+    let tags: Vec<(u64, u64)> = [(0x010F, 1), (0x0112, orientation)]
+    for i in 0..tags.len() {
+        push_uint(mut app1, tags[i].0, 2, big_endian)
+        push_uint(mut app1, 3, 2, big_endian)
+        push_uint(mut app1, 1, 4, big_endian)
+        push_uint(mut app1, tags[i].1, 2, big_endian)
+        push_uint(mut app1, 0, 2, big_endian)
+    }
+    let out: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xE1]
+    push_uint(mut out, app1.len() + 2, 2, true)
+    for byte in app1 { out.push(byte) }
+    let tail: Vec<u8> = [0xFF, 0xDA, 0x00, 0x02]
+    for byte in tail { out.push(byte) }
+    out
+}
+
+test "exif quarter turns swap the header axes" {
+    for orientation in 1..9 {
+        assert exif_swaps_axes(jpeg_with_orientation(orientation, true)) == (orientation >= 5)
+        assert exif_swaps_axes(jpeg_with_orientation(orientation, false)) == (orientation >= 5)
+    }
+    assert !exif_swaps_axes(b"\x89PNG\r\n")
+    // truncated
+    assert !exif_swaps_axes([0xFF, 0xD8, 0xFF])
+    let cut = jpeg_with_orientation(6, true)
+    cut.truncate(30)
+    assert !exif_swaps_axes(cut)
+}

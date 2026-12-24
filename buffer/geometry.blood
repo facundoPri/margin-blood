@@ -1,0 +1,150 @@
+/// Editor geometry that needs no window: image sizes, overscroll and the edge fades.
+/// Lengths are points.
+namespace buffer
+
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub width: f32
+    pub height: f32
+}
+
+/// An image's size in pixels.
+@derive(Copy, Eq, Show)
+pub struct Pixels {
+    pub width: u32
+    pub height: u32
+}
+
+priv fn positive(n: u32) -> f32 { if n == 0 { 1.0 } else { n.to_f32() } }
+
+/// Display size of an image of `pixels` at `scale_factor`: its natural size in points,
+/// shrunk to fit `max_width` and `max_height` with the aspect ratio kept.
+pub fn fit_image(pixels: Pixels, scale_factor: f32, max_width: f32, max_height: f32) -> Size {
+    let width = positive(pixels.width) / scale_factor
+    let height = positive(pixels.height) / scale_factor
+    let scale = std.f32.min(std.f32.min(max_width / width, max_height / height), 1.0)
+    Size { width: width * scale, height: height * scale }
+}
+
+/// Display size of an image of `pixels` at a chosen `width`, at most `max_width`: the
+/// height follows the aspect ratio.
+pub fn image_at_width(pixels: Pixels, width: f32, max_width: f32) -> Size {
+    let shown = std.f32.max(std.f32.min(width, max_width), 1.0)
+    Size { width: shown, height: shown * (positive(pixels.height) / positive(pixels.width)) }
+}
+
+/// Least room below the last line of a note that scrolls.
+pub const MIN_OVERSCROLL: f32 = 32.0
+
+/// Furthest scroll offset. A note taller than the view can scroll its last line up to a
+/// third of the view (at least [[MIN_OVERSCROLL]]) above the bottom edge; a note that
+/// fits does not scroll.
+pub fn max_scroll(content_height: f32, viewport_height: f32) -> f32 {
+    if content_height <= viewport_height { return 0.0 }
+    content_height - viewport_height + std.f32.max(viewport_height / 3.0, MIN_OVERSCROLL)
+}
+
+/// A stretch of the window, top to bottom.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub from: f32
+    pub to: f32
+}
+
+/// One value for the editor's top edge and one for its bottom edge.
+@derive(Copy, Eq, Show)
+pub struct Edges {
+    pub top: f32
+    pub bottom: f32
+}
+
+/// The editor's edge fades: text scrolled under the title bar or the pill stays visible
+/// to the physical edge, fading on a smooth ramp, never to 0. Each ramp runs from
+/// halfway into its inset (the faintest, kept out to the edge) to [[FADE_PAST_INSET]]
+/// past it (opaque), so text at rest, clear of the insets, is never faded.
+@derive(Copy, Eq, Show)
+pub struct EdgeFade {
+    /// Window y range of the top ramp: faintest above `from`, opaque below `to`.
+    pub top: Span
+    /// Window y range of the bottom ramp: opaque above `from`, faintest below `to`.
+    pub bottom: Span
+    /// How strongly each ramp applies (0 while nothing is scrolled under that edge, so
+    /// the first and last lines show fully at the extremes).
+    pub strength: Edges
+}
+
+/// Opacity at a fully faded physical edge.
+pub const FADE_FLOOR: f32 = 0.15
+/// How far past an inset (into the text) its fade reaches full opacity.
+pub const FADE_PAST_INSET: f32 = 16.0
+/// The narrowest ramp worth dividing by (`f32`'s machine epsilon).
+priv const EPSILON: f32 = 0.00000011920929
+
+/// The fades of an editor spanning `top..bottom` (window y) with `insets` (title bar
+/// above, pill below) at `strength`.
+pub fn EdgeFade.new(top: f32, bottom: f32, insets: Edges, strength: Edges) -> EdgeFade {
+    EdgeFade {
+        top: Span { from: top + insets.top / 2.0, to: top + insets.top + FADE_PAST_INSET }
+        bottom: Span { from: bottom - insets.bottom - FADE_PAST_INSET, to: bottom - insets.bottom / 2.0 }
+        strength
+    }
+}
+
+priv fn ramp(from: f32, to: f32, y: f32) -> f32 {
+    let t = std.f32.clamp((y - from) / std.f32.max(to - from, EPSILON), 0.0, 1.0)
+    FADE_FLOOR + (1.0 - FADE_FLOOR) * t * t * (3.0 - 2.0 * t)
+}
+
+/// Opacity of content at window `y`.
+pub fn EdgeFade.alpha(f: EdgeFade, y: f32) -> f32 {
+    let top = 1.0 - f.strength.top * (1.0 - ramp(f.top.from, f.top.to, y))
+    // Mirrored: the bottom ramp rises toward smaller y.
+    let bottom = 1.0 - f.strength.bottom * (1.0 - ramp(-f.bottom.to, -f.bottom.from, -y))
+    std.f32.clamp(top * bottom, 0.0, 1.0)
+}
+
+/// A horizontal band of the editor at one opacity.
+@derive(Copy, Eq, Show)
+pub struct Band {
+    pub top: f32
+    pub bottom: f32
+    pub alpha: f32
+}
+
+/// `top..bottom` cut into bands, each at [[EdgeFade.alpha]] of its middle:
+/// one-device-pixel steps (at `scale`) through each active ramp, one band per run of
+/// equal opacity elsewhere. Cuts sit on device pixels, so bands neither overlap nor
+/// leave gaps.
+pub fn fade_bands(fade: EdgeFade, top: f32, bottom: f32, scale: f32) -> Vec<Band> {
+    let cuts: Vec<f32> = [top, bottom]
+    if fade.strength.top > 0.0 { push_ramp_cuts(mut cuts, fade.top, 1.0 / scale) }
+    if fade.strength.bottom > 0.0 { push_ramp_cuts(mut cuts, fade.bottom, 1.0 / scale) }
+    for y in mut cuts { y = std.f32.round(std.f32.clamp(y, top, bottom) * scale) / scale }
+    cuts.sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    cuts.dedup()
+    let bands: Vec<Band> = []
+    for i in 1..cuts.len() {
+        let from = cuts[i - 1]
+        let to = cuts[i]
+        let alpha = fade.alpha((from + to) / 2.0)
+        // Within a rounding step of opaque: opaque, painted directly.
+        if alpha > 0.999 { alpha = 1.0 }
+        let n = bands.len()
+        if n > 0 && bands[n - 1].bottom == from && bands[n - 1].alpha == alpha {
+            bands[n - 1].bottom = to
+        } else {
+            bands.push(Band { top: from, bottom: to, alpha })
+        }
+    }
+    bands
+}
+
+priv fn push_ramp_cuts(mut cuts: Vec<f32>, r: Span, step: f32) {
+    cuts.push(r.from)
+    let i: u32 = 1
+    while r.from + step * i.to_f32() < r.to {
+        cuts.push(r.from + step * i.to_f32())
+        i += 1
+    }
+    cuts.push(r.to)
+}

@@ -1,0 +1,121 @@
+/// Exchange rates and currency names, codes and symbols.
+namespace calc
+
+/// Exchange rates relative to `base` (units of currency per 1 base).
+@derive(Eq, std.Json)
+pub struct Rates {
+    pub base: str
+    pub date: str
+    pub rates: Map<str, f64>
+}
+
+/// The text is not a usable rates document.
+@derive(Copy, Eq, Show)
+pub struct BadRates {}
+
+/// Embedded snapshot used when there is no cache and no network.
+priv const FALLBACK: str = r#"{"amount":1.0,"base":"EUR","date":"2026-12-11","rates":{"AUD":1.6561,"BRL":6.2078,"CAD":1.5524,"CHF":0.9297,"CNY":7.2284,"CZK":24.495,"DKK":7.4751,"GBP":0.83505,"HKD":8.4751,"HUF":368.43,"IDR":19898.95,"ILS":3.5935,"INR":100.004,"ISK":136.8,"JPY":174.42,"KRW":1434.19,"MXN":21.5423,"MYR":4.5152,"NOK":10.726,"NZD":2.0065,"PHP":69.292,"PLN":4.4675,"RON":5.3491,"SEK":11.2785,"SGD":1.4024,"THB":36.745,"TRY":55.4064,"USD":1.082,"ZAR":18.9058}}"#
+
+pub fn Rates.fallback() -> Rates {
+    Rates.from_json(FALLBACK) ?? Rates { base: "EUR", date: "", rates: Map.new() }
+}
+
+/// Parses `https://api.frankfurter.dev/v1/latest?base=EUR` responses. Codes are upper-cased;
+/// non-positive or non-finite rates are dropped. Fails when nothing usable is left.
+pub fn Rates.from_json(s: str) -> Rates fails { BadRates } {
+    let raw = Rates.from_cache_json(s)?
+    let base = std.text.ascii_upper_str(raw.base.trim())
+    if !is_code(base) { fail BadRates {} }
+    let rates: Map<str, f64> = Map.new()
+    raw.rates.for_each { code, rate =>
+        if is_code(code) && rate.is_finite() && rate > 0.0 { rates.insert(std.text.ascii_upper_str(code), rate) }
+    }
+    if rates.len() == 0 { fail BadRates {} }
+    Rates { base, date: raw.date.clone(), rates }
+}
+
+/// The cache-file form; [[Rates.from_cache_json]] reads it back unchanged.
+pub fn Rates.to_json(r: Rates) -> str { std.json.encode<Rates>(r) }
+
+pub fn Rates.from_cache_json(s: str) -> Rates fails { BadRates } {
+    std.json.decode<Rates>(s) catch { std.json.Bad { .. } => fail BadRates {} }
+}
+
+/// Base-currency units per one unit of `code` (upper-case ISO code).
+priv fn Rates.factor(r: Rates, code: str) -> Option<f64> {
+    if r.base.eq_ignore_ascii_case(code) { return .Some(1.0) }
+    let rate = r.rates.lookup(code)?
+    if rate.is_finite() && rate > 0.0 { .Some(1.0 / rate) } else { .None }
+}
+
+/// An upper-case ISO code, packed so units stay `Copy`.
+@derive(Copy, Eq)
+pub struct Code { bytes: [u8; 3] }
+
+pub fn Code.new(s: str) -> Code { Code { bytes: [s.byte(0), s.byte(1), s.byte(2)] } }
+
+pub fn Code.to_str(c: Code) -> str { std.text.from_utf8_lossy(c.bytes) }
+
+priv fn is_code(s: str) -> bool {
+    s.len() == 3 && std.text.is_ascii_alpha(s.byte(0)) && std.text.is_ascii_alpha(s.byte(1)) && std.text.is_ascii_alpha(s.byte(2))
+}
+
+/// ISO codes that are also English words: only recognized in upper case.
+priv fn is_word_code(code: str) -> bool {
+    match code {
+        "ALL" | "BAM" | "BOB" | "CUP" | "GEL" | "MAD" | "MOP" | "PEN" | "SOS" | "TOP" | "TRY" => true
+        _ => false
+    }
+}
+
+/// One unit of the currency `code`, if `rates` knows it.
+priv fn currency_unit(code: str, rates: Rates) -> Option<Unit> {
+    let factor = rates.factor(code)?
+    .Some(Unit.single(.Currency { code: Code.new(code), factor }, 1))
+}
+
+/// A currency written as a word: an ISO code (`usd`, `EUR`) or a name (`dollars`, `yen`).
+priv fn currency_word(t: Token, rates: Rates) -> Option<Unit> {
+    match t.lower {
+        "dollar" | "dollars" => return currency_unit("USD", rates)
+        "euro" | "euros" => return currency_unit("EUR", rates)
+        "yen" => return currency_unit("JPY", rates)
+        _ => {}
+    }
+    if !is_code(t.text) { return .None }
+    let code = std.text.ascii_upper_str(t.text)
+    if is_word_code(code) && t.text != code { return .None }
+    currency_unit(code, rates)
+}
+
+/// The ISO code for a currency symbol character.
+priv fn symbol_code(c: str) -> Option<Code> {
+    let code: str = match c {
+        "$" => "USD"
+        "€" => "EUR"
+        "£" => "GBP"
+        "¥" => "JPY"
+        "₹" => "INR"
+        "₩" => "KRW"
+        "₺" => "TRY"
+        "₪" => "ILS"
+        "₱" => "PHP"
+        "฿" => "THB"
+        "₽" => "RUB"
+        _ => return .None
+    }
+    .Some(Code.new(code))
+}
+
+/// The prefix symbol used when displaying `code`, if it has a common one.
+priv fn display_symbol(code: str) -> Option<str> {
+    match code {
+        "USD" => .Some("$")
+        "EUR" => .Some("€")
+        "GBP" => .Some("£")
+        "JPY" => .Some("¥")
+        "INR" => .Some("₹")
+        "KRW" => .Some("₩")
+        _ => .None
+    }
+}

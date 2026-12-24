@@ -1,0 +1,131 @@
+/// What the view asks about the line and code block the caret is in.
+namespace buffer
+
+/// How the calculator reads a line.
+@derive(Copy, Eq, Show)
+pub enum CalcKind { Math, Heading, Ignore }
+
+/// Maps a line's markdown kind to the calculator's input: what to read it as, and the
+/// text to read.
+pub fn calc_input(line: view str, info: markdown.LineInfo) -> (CalcKind, str) {
+    match info.kind {
+        .Code | .Fence | .Separator => (CalcKind.Ignore, "")
+        .Blank => (CalcKind.Math, "")
+        .Heading(_) => (CalcKind.Heading, line_content(line, info))
+        _ => (CalcKind.Math, line_content(line, info))
+    }
+}
+
+/// The line without its markers; the whole line when `info` does not fit it.
+priv fn line_content(line: view str, info: markdown.LineInfo) -> str {
+    let from = min(info.content.start, line.len())
+    let to = min(info.content.end, line.len())
+    let fits = from <= to && line.is_char_boundary(from) && line.is_char_boundary(to)
+    let content: view str = if fits { line[from..to] } else { line }
+    content.to_owned()
+}
+
+@derive(Copy, Eq, Show)
+pub enum ListStyle { Bullet, Numbered, Task }
+
+/// Which formatting applies at the caret: drives the formatting bar's active
+/// highlights.
+@derive(Copy, Eq, Show)
+pub struct FormatState {
+    pub heading: Option<u8> = .None
+    pub bold: bool = false
+    pub italic: bool = false
+    pub strike: bool = false
+    pub code: bool = false
+    pub link: bool = false
+    pub quote: bool = false
+    pub code_block: bool = false
+    pub list: Option<ListStyle> = .None
+}
+
+/// [[FormatState]] for the caret at `column` of a line described by `info`; an inline
+/// style counts when its span contains the caret.
+pub fn format_state(info: markdown.LineInfo, column: u64) -> FormatState {
+    let state = FormatState {}
+    match info.kind {
+        .Heading(level) => state.heading = .Some(level)
+        .Quote => state.quote = true
+        .Code | .Fence => state.code_block = true
+        .Bullet => state.list = .Some(.Bullet)
+        .Ordered(_) => state.list = .Some(.Numbered)
+        .Task { .. } => state.list = .Some(.Task)
+        .Blank | .Paragraph | .Separator => {}
+    }
+    for span in info.spans {
+        if !(span.range.start < column && column < span.range.end) { continue }
+        match span.style {
+            .Bold => state.bold = true
+            .Italic => state.italic = true
+            .BoldItalic => {
+                state.bold = true
+                state.italic = true
+            }
+            .Strike => state.strike = true
+            .Code => state.code = true
+            .Link => state.link = true
+        }
+    }
+    state
+}
+
+/// The caret at `column` of a line sits inside its list marker or the indentation
+/// before it (any list kind).
+pub fn caret_in_list_marker(info: markdown.LineInfo, column: u64) -> bool {
+    info.kind.is_list() && column < info.content.start
+}
+
+/// An inline code span: its line and its place in the line's spans.
+@derive(Copy, Eq, Show)
+pub struct SpanRef {
+    pub line: u64
+    pub index: u64
+}
+
+/// What the caret reveals (see [[Buffer.caret_context]]).
+@derive(Copy, Eq, Show)
+pub struct CaretContext {
+    /// The line whose block marker shows as typed.
+    pub raw_marker: Option<u64> = .None
+    /// The opening fence line of the code block whose fences show.
+    pub code_open: Option<u64> = .None
+    /// The inline code whose backticks show.
+    pub code_span: Option<SpanRef> = .None
+}
+
+/// What the caret reveals while the editor is focused: the markers of its line when it
+/// is in a list marker or on a heading line, the fences of its code block, the
+/// backticks of its inline code. `infos` and `code_blocks` describe the current text.
+pub fn Buffer.caret_context(b: Buffer, infos: [markdown.LineInfo], code_blocks: [markdown.CodeBlock]) -> CaretContext {
+    let context = CaretContext {}
+    let line = b.line_of(b.cursor())
+    if line >= infos.len() { return context }
+    let column = b.cursor() - b.line_range(line).start
+    if caret_in_list_marker(infos[line], column) || infos[line].kind is .Heading(_) { context.raw_marker = .Some(line) }
+    for block in code_blocks {
+        if span_has(block.lines(b.line_count()), line) {
+            context.code_open = .Some(block.open)
+            break
+        }
+    }
+    for i in 0..infos[line].spans.len() {
+        let at = infos[line].spans[i].range
+        if infos[line].spans[i].style is .Code && at.start <= column && column <= at.end {
+            context.code_span = .Some(SpanRef { line, index: i })
+            break
+        }
+    }
+    context
+}
+
+/// The body of a code block without its fences, as its Copy button puts it on the
+/// clipboard.
+pub fn Buffer.code_body(b: Buffer, block: markdown.CodeBlock) -> str {
+    let body = block.body(b.line_count())
+    if body.start >= body.end { return "" }
+    b.text()[b.line_range(body.start).start..b.line_range(body.end - 1).end]
+}

@@ -1,0 +1,911 @@
+/// The public engine API, table by table. `""` means "no result".
+namespace calc
+
+/// EUR base with round numbers: 1 EUR = 2 USD = 0.5 GBP = 100 JPY.
+priv fn test_rates() -> Rates {
+    let rates: Map<str, f64> = Map.new()
+    rates.insert("USD", 2.0)
+    rates.insert("GBP", 0.5)
+    rates.insert("JPY", 100.0)
+    rates.insert("CHF", 1.25)
+    rates.insert("TRY", 40.0)
+    rates.insert("INR", 80.0)
+    Rates { base: "EUR", date: "2026-01-01", rates }
+}
+
+priv fn shown(r: Option<LineResult>) -> str { if r is .Some(x) { x.display.clone() } else { "" } }
+
+/// Each case is one line evaluated on its own.
+priv fn check_with(calc: Calculator, cases: [(str, str)]) {
+    let wrong: Vec<str> = []
+    for (input, want) in cases {
+        let got = shown(calc.evaluate_text(input)[0])
+        if got != want { wrong.push("$input: want $want, got $got") }
+    }
+    assert wrong == Vec<str>.new()
+}
+
+priv fn check_lines(cases: [(str, str)]) { check_with(Calculator.new(test_rates()), cases) }
+
+/// Each case is a whole document; results are compared line by line.
+priv fn check_docs(cases: [(str, [str])]) {
+    let calc = Calculator.new(test_rates())
+    let wrong: Vec<str> = []
+    for (text, want) in cases {
+        let results = calc.evaluate_text(text)
+        if results.len() != want.len() { wrong.push("$text: ${results.len()} results") }
+        for i in 0..std.num.min<u64>(results.len(), want.len()) {
+            let got = shown(results[i])
+            if got != want[i] { wrong.push("$text, line $i: want ${want[i]}, got $got") }
+        }
+    }
+    assert wrong == Vec<str>.new()
+}
+
+test "numbers" {
+    check_lines([
+        ("42", "42"),
+        ("1200", "1,200"),
+        ("3.14", "3.14"),
+        (".5", "0.5"),
+        ("0.5", "0.5"),
+        ("-0.5", "-0.5"),
+        ("-7", "-7"),
+        ("+7", "7"),
+        ("007", "7"),
+        ("1,000,000", "1,000,000"),
+        ("1,234.56", "1,234.56"),
+        ("1_000", "1,000"),
+        ("1_000_000", "1,000,000"),
+        ("1e3", "1,000"),
+        ("1E6", "1,000,000"),
+        ("2.5e-3", "0.0025"),
+        ("0x1F", "31"),
+        ("0xff", "255"),
+        ("0b101", "5"),
+        ("0o17", "15"),
+        ("1234.5678", "1,234.5678"),
+        ("0.1 + 0.2", "0.3"),
+        ("1.1 * 3", "3.3"),
+        ("1/3", "0.333333"),
+        ("2/3", "0.666667"),
+        ("123456789012", "123,456,789,012"),
+        ("123456789.123456", "123,456,789.1"),
+        ("1e15", "1e15"),
+        ("1e20", "1e20"),
+        ("0.0001", "0.0001"),
+        ("0.00001", "1e-5"),
+        ("1,00", ""),
+        ("1.2.3", ""),
+        ("5.", ""),
+        ("0x", ""),
+    ])
+}
+
+test "scales" {
+    check_lines([
+        ("5k", "5,000"),
+        ("5 k", "5,000"),
+        ("2.5k", "2,500"),
+        ("1.5M", "1,500,000"),
+        ("5 M", "5,000,000"),
+        ("3 million", "3,000,000"),
+        ("5 Million", "5,000,000"),
+        ("2 thousand", "2,000"),
+        ("2 billion", "2,000,000,000"),
+        ("2bn", "2,000,000,000"),
+        ("1 trillion", "1,000,000,000,000"),
+        ("5k + 500", "5,500"),
+        ("k", ""),
+        ("thousand", ""),
+    ])
+}
+
+test "operators" {
+    check_lines([
+        ("1 + 2", "3"),
+        ("5 - 8", "-3"),
+        ("2 * 3", "6"),
+        ("7 / 2", "3.5"),
+        ("2 ^ 10", "1,024"),
+        ("2**3", "8"),
+        ("2 ^ 3 ^ 2", "512"),
+        ("-2^2", "-4"),
+        ("(-2)^2", "4"),
+        ("2^-1", "0.5"),
+        ("2 + 3 * 4", "14"),
+        ("(2 + 3) * 4", "20"),
+        ("1 + 2 * 3 ^ 2", "19"),
+        ("10 - 2 - 3", "5"),
+        ("100 / 10 / 2", "5"),
+        ("10 mod 3", "1"),
+        ("10 % 3", "1"),
+        ("10 %3", "1"),
+        ("-7 mod 3", "-1"),
+        ("7.5 mod 2", "1.5"),
+        ("2(3)", "6"),
+        ("6 (3)", "18"),
+        ("2 (3 + 4)", "14"),
+        ("(1 + 2)(3 + 4)", "21"),
+        ("2pi", "6.283185"),
+        ("3 sqrt(4)", "6"),
+        ("1/2pi", "0.159155"),
+        ("6 ÷ 3", "2"),
+        ("6 × 3", "18"),
+        ("6 − 3", "3"),
+        ("5!", "120"),
+        ("0!", "1"),
+        ("3! + 1", "7"),
+        ("5²", "25"),
+        ("2³", "8"),
+        ("--5", "5"),
+        ("- -5", "5"),
+        ("5 plus 3", "8"),
+        ("5 minus 3", "2"),
+        ("5 times 3", "15"),
+        ("6 multiplied by 3", "18"),
+        ("6 divided by 3", "2"),
+        ("6 divide by 3", "2"),
+        ("6 PLUS 3", "9"),
+        ("2 3", ""),
+        ("2 +", ""),
+        ("* 2", ""),
+        ("(2 + 3", ""),
+        ("2 + 3)", ""),
+        ("()", ""),
+        ("2 x 3", ""),
+        ("2 and 3", ""),
+        ("2 with 3", ""),
+        ("6 divided 3", ""),
+        ("5 = 5", ""),
+    ])
+}
+
+test "functions" {
+    check_lines([
+        ("sqrt(16)", "4"),
+        ("sqrt 16", "4"),
+        ("sqrt 16 + 1", "5"),
+        ("SQRT(16)", "4"),
+        ("sqrt(2)", "1.414214"),
+        ("cbrt(27)", "3"),
+        ("abs(-5)", "5"),
+        ("abs -5", "5"),
+        ("round(2.5)", "3"),
+        ("round(-2.5)", "-3"),
+        ("round(3.14159, 2)", "3.14"),
+        ("round(1234, -2)", "1,200"),
+        ("ceil(1.2)", "2"),
+        ("floor(1.8)", "1"),
+        ("log(100)", "2"),
+        ("log10(1000)", "3"),
+        ("log(2, 8)", "3"),
+        ("log2(8)", "3"),
+        ("ln(e)", "1"),
+        ("exp(0)", "1"),
+        ("exp(1)", "2.718282"),
+        ("sin(0)", "0"),
+        ("sin(pi)", "0"),
+        ("sin(pi/2)", "1"),
+        ("cos(0)", "1"),
+        ("cos(pi)", "-1"),
+        ("tan(pi/4)", "1"),
+        ("sin(45°)", "0.707107"),
+        ("sin(30 deg)", "0.5"),
+        ("cos(60 degrees)", "0.5"),
+        ("sin 90°", "1"),
+        ("asin(1)", "1.570796"),
+        ("arcsin(1)", "1.570796"),
+        ("acos(1)", "0"),
+        ("arccos(0)", "1.570796"),
+        ("atan(1)", "0.785398"),
+        ("arctan(1)", "0.785398"),
+        ("sinh(0)", "0"),
+        ("cosh(0)", "1"),
+        ("tanh(0)", "0"),
+        ("fact(5)", "120"),
+        ("factorial(6)", "720"),
+        ("min(3, 1, 2)", "1"),
+        ("max(3, 1, 2)", "3"),
+        ("max(1)", "1"),
+        ("max(10%, 20%)", "20%"),
+        ("sqrt(16 m2)", "4 m"),
+        ("abs(-5 km)", "5 km"),
+        ("round(2.567 km, 1)", "2.6 km"),
+        ("max(1 km, 500 m)", "1 km"),
+        ("min(1 km, 500 m)", "0.5 km"),
+        ("sqrt(-1)", ""),
+        ("log(0)", ""),
+        ("ln(-1)", ""),
+        ("fact(-1)", ""),
+        ("fact(2.5)", ""),
+        ("171!", ""),
+        ("asin(2)", ""),
+        ("sqrt()", ""),
+        ("sqrt(1, 2)", ""),
+        ("foo(2)", ""),
+        ("sin(5 kg)", ""),
+        ("ln(5 km)", ""),
+        ("sqrt(5 m)", ""),
+        ("min(1 km, 5 kg)", ""),
+        ("min", ""),
+        ("log", ""),
+    ])
+}
+
+test "constants" {
+    check_lines([
+        ("pi", "3.141593"),
+        ("π", "3.141593"),
+        ("PI", "3.141593"),
+        ("e", "2.718282"),
+        ("tau", "6.283185"),
+        ("2e", "5.436564"),
+        ("pi * 2", "6.283185"),
+        ("e^2", "7.389056"),
+        ("E", ""),
+    ])
+}
+
+test "percentages" {
+    check_lines([
+        ("20% of 50", "10"),
+        ("50 + 10%", "55"),
+        ("50 - 10%", "45"),
+        ("10% on 50", "55"),
+        ("10% off 50", "45"),
+        ("5% on 30", "31.5"),
+        ("6% off 40", "37.6"),
+        ("10 as % of 50", "20%"),
+        ("10 as a % of 50", "20%"),
+        ("10 as percent of 50", "20%"),
+        ("5% of what is 6", "120"),
+        ("50 * 10%", "5"),
+        ("10% * 50", "5"),
+        ("5%", "5%"),
+        ("12.5%", "12.5%"),
+        ("-10%", "-10%"),
+        ("0.25 as %", "25%"),
+        ("1 as %", "100%"),
+        ("1/3 as %", "33.333333%"),
+        ("10% + 5%", "15%"),
+        ("100 / 50%", "200"),
+        ("10% of 50%", "5%"),
+        ("20% of 50 + 10", "20"),
+        ("10% of 50 * 2", "10"),
+        ("50 + -10%", "45"),
+        ("$100 + 10%", "$110.00"),
+        ("100 USD - 25%", "$75.00"),
+        ("10% of $200", "$20.00"),
+        ("750 m as % of 3 km", "25%"),
+        ("10% + 5", ""),
+        ("10 as % of 0", ""),
+        ("5 kg as % of 3 m", ""),
+        ("0% of what is 5", ""),
+        ("5 of what is 6", ""),
+        ("%", ""),
+        ("10%%", ""),
+        ("5 km%", ""),
+        ("100 / 0%", ""),
+    ])
+}
+
+test "length units" {
+    check_lines([
+        ("5 km in m", "5,000 m"),
+        ("5 km in mi", "3.11 mi"),
+        ("1 mi in km", "1.61 km"),
+        ("1 mile in kilometers", "1.61 km"),
+        ("1 ft in cm", "30.48 cm"),
+        ("12 in in ft", "1 ft"),
+        ("5 in", "5 in"),
+        ("5 in cm", "12.7 cm"),
+        ("5 in mm", "127 mm"),
+        ("2 + 3 in cm", "12.7 cm"),
+        ("5 in in cm", "12.7 cm"),
+        ("5 inches in cm", "12.7 cm"),
+        ("1 yd in ft", "3 ft"),
+        ("1 nmi in km", "1.85 km"),
+        ("1 nautical mile in m", "1,852 m"),
+        ("1000 mm to m", "1 m"),
+        ("1 m into cm", "100 cm"),
+        ("1 m as cm", "100 cm"),
+        ("1 m in um", "1,000,000 µm"),
+        ("3 meters in feet", "9.84 ft"),
+        ("2 kilometres in metres", "2,000 m"),
+        ("6 feet in m", "1.83 m"),
+        ("1 foot in inches", "12 in"),
+        ("5 km + 300 m", "5.3 km"),
+        ("300 m + 5 km", "5,300 m"),
+        ("5 km - 500 m", "4.5 km"),
+        ("5 km + 3", "8 km"),
+        ("2 * 3 km", "6 km"),
+        ("10 km / 4", "2.5 km"),
+        ("2 m * 3 m", "6 m²"),
+        ("2 m * 3 m * 4 m", "24 m³"),
+        ("10 m2 / 2 m", "5 m"),
+        ("5 km / 1 m", "5,000"),
+        ("5 km / 5 km", "1"),
+        ("(5 km + 5 km) in m", "10,000 m"),
+        ("5 km + 300 m in m", "5,300 m"),
+        ("1 km in kg", ""),
+        ("5 km + 3 kg", ""),
+        ("km in m", ""),
+    ])
+}
+
+test "area and volume" {
+    check_lines([
+        ("1 ha in m2", "10,000 m²"),
+        ("1 km2 in ha", "100 ha"),
+        ("1 acre in m2", "4,046.86 m²"),
+        ("2 hectares in acres", "4.94 acres"),
+        ("100 sq ft in m2", "9.29 m²"),
+        ("1 sq m in sq ft", "10.76 ft²"),
+        ("1 square meter in square feet", "10.76 ft²"),
+        ("1 sqm in sqft", "10.76 ft²"),
+        ("1 m^2 in cm^2", "10,000 cm²"),
+        ("3 m²", "3 m²"),
+        ("1 l in ml", "1,000 ml"),
+        ("1 L in ml", "1,000 ml"),
+        ("1 gal in l", "3.79 L"),
+        ("1 gallon in quarts", "4 qt"),
+        ("2 cups in ml", "473.18 ml"),
+        ("1 m3 in l", "1,000 L"),
+        ("1 cubic m in L", "1,000 L"),
+        ("1 L in m3", "0.001 m³"),
+        ("1 pint in ml", "473.18 ml"),
+        ("1 qt in pints", "2 pints"),
+        ("1 tbsp in tsp", "3 tsp"),
+        ("1 cup in tbsp", "16 tbsp"),
+        ("1 fl oz in ml", "29.57 ml"),
+        ("1 cl in ml", "10 ml"),
+        ("1 dl in cl", "10 cl"),
+        ("1000 cc in L", "1 L"),
+        ("2 liters + 500 ml", "2.5 L"),
+        ("1 cup", "1 cup"),
+        ("3 cups", "3 cups"),
+        ("1 ha in L", ""),
+    ])
+}
+
+test "mass and temperature" {
+    check_lines([
+        ("1 kg in g", "1,000 g"),
+        ("1 lb in kg", "0.4536 kg"),
+        ("1 kg in lb", "2.2 lb"),
+        ("5 lbs in kg", "2.27 kg"),
+        ("16 oz in lb", "1 lb"),
+        ("2 pounds in ounces", "32 oz"),
+        ("1 stone in lb", "14 lb"),
+        ("1 t in kg", "1,000 kg"),
+        ("1 tonne in kg", "1,000 kg"),
+        ("500 mg in g", "0.5 g"),
+        ("10 kg * 2", "20 kg"),
+        ("1 kg + 500 g", "1.5 kg"),
+        ("20 C in F", "68 °F"),
+        ("20 °C in F", "68 °F"),
+        ("20°C to °F", "68 °F"),
+        ("100 F in C", "37.78 °C"),
+        ("98.6 °F in °C", "37 °C"),
+        ("0 K in C", "-273.15 °C"),
+        ("20 C in K", "293.15 K"),
+        ("32 fahrenheit in celsius", "0 °C"),
+        ("300 kelvin in celsius", "26.85 °C"),
+        ("-40 C in F", "-40 °F"),
+        ("20 C + 5 C", "25 °C"),
+        ("20 c in F", ""),
+        ("5 C in kg", ""),
+    ])
+}
+
+test "time data speed angle" {
+    check_lines([
+        ("90 min in h", "1.5 h"),
+        ("2 hours in minutes", "120 min"),
+        ("1 day in hours", "24 h"),
+        ("1 week in days", "7 days"),
+        ("1 year in days", "365.25 days"),
+        ("1 month in days", "30.44 days"),
+        ("1 yr in months", "12 months"),
+        ("1 h in s", "3,600 s"),
+        ("1 hr in min", "60 min"),
+        ("30 sec in min", "0.5 min"),
+        ("1500 ms in s", "1.5 s"),
+        ("3 days", "3 days"),
+        ("1 day", "1 day"),
+        ("2 weeks + 3 days", "2.43 weeks"),
+        ("1 GB in MB", "1,000 MB"),
+        ("1 GiB in MiB", "1,024 MiB"),
+        ("1 B in b", "8 bits"),
+        ("1 byte in bits", "8 bits"),
+        ("8 b in B", "1 B"),
+        ("1 kB in B", "1,000 B"),
+        ("1 KB in B", "1,000 B"),
+        ("1 KiB in B", "1,024 B"),
+        ("1 GB in GiB", "0.9313 GiB"),
+        ("100 Mb in MB", "12.5 MB"),
+        ("1 TB in GB", "1,000 GB"),
+        ("1 mb in kB", "1,000 kB"),
+        ("1 gigabyte in megabytes", "1,000 MB"),
+        ("100 km/h in m/s", "27.78 m/s"),
+        ("60 mph in km/h", "96.56 km/h"),
+        ("10 knots in km/h", "18.52 km/h"),
+        ("100 kmh in mph", "62.14 mph"),
+        ("100 km / 2 h", "50 km/h"),
+        ("100 km / 2 h in mph", "31.07 mph"),
+        ("120 km / 1.5 h", "80 km/h"),
+        ("10 m / 2 s", "5 m/s"),
+        ("60 km/h", "60 km/h"),
+        ("60 km per h", "60 km/h"),
+        ("1 m/s in km/h", "3.6 km/h"),
+        ("50 km/h * 2 h", "100 km"),
+        ("180 deg in rad", "3.14 rad"),
+        ("pi rad in deg", "180°"),
+        ("45°", "45°"),
+        ("45 deg", "45°"),
+        ("90 degrees in radians", "1.57 rad"),
+        ("1 rad in deg", "57.3°"),
+        ("1 h in m", ""),
+        ("1 GB in km/h", ""),
+    ])
+}
+
+test "case sensitivity" {
+    check_lines([
+        ("5 m", "5 m"),
+        ("5m", "5 m"),
+        ("5 b", "5 bits"),
+        ("5 B", "5 B"),
+        ("5 K", "5 K"),
+        ("5K", "5 K"),
+        ("5 Mb in MB", "0.625 MB"),
+        ("5 Meters", "5 m"),
+        ("5 MILES", "5 mi"),
+        ("5 KM", ""),
+        ("5 Km", ""),
+        ("10 Usd in EUR", "€5.00"),
+    ])
+}
+
+test "currencies" {
+    check_lines([
+        ("100 USD in EUR", "€50.00"),
+        ("100 usd in eur", "€50.00"),
+        ("100 USD IN EUR", "€50.00"),
+        ("€50 to usd", "$100.00"),
+        ("50€ in USD", "$100.00"),
+        ("50 € in USD", "$100.00"),
+        ("$10", "$10.00"),
+        ("$1,200", "$1,200.00"),
+        ("$5k", "$5,000.00"),
+        ("€92.4", "€92.40"),
+        ("£10 in EUR", "€20.00"),
+        ("¥1000 in EUR", "€10.00"),
+        ("₹800 in EUR", "€10.00"),
+        ("100 EUR in INR", "₹8,000.00"),
+        ("1 EUR in USD", "$2.00"),
+        ("100 EUR in EUR", "€100.00"),
+        ("100 gbp to usd", "$400.00"),
+        ("100 USD + 20 EUR", "$140.00"),
+        ("20 EUR + 100 USD", "€70.00"),
+        ("$10 * 3", "$30.00"),
+        ("$30 / 3", "$10.00"),
+        ("$10 / $5", "2"),
+        ("$10 + 5", "$15.00"),
+        ("-$5", "-$5.00"),
+        ("$25/h * 40 h", "$1,000.00"),
+        ("10 CHF", "10.00 CHF"),
+        ("1234.5 chf", "1,234.50 CHF"),
+        ("100 EUR in CHF", "125.00 CHF"),
+        ("10 TRY in EUR", "€0.25"),
+        ("5 USD to TRY", "100.00 TRY"),
+        ("100 dollars in euros", "€50.00"),
+        ("100 yen in USD", "$2.00"),
+        ("$100 in sci", "1e2 USD"),
+        ("10 try in EUR", ""),
+        ("100 XYZ in EUR", ""),
+        ("100 USD in XYZ", ""),
+        ("100 USD in RUB", ""),
+        ("₽100", ""),
+        ("$", ""),
+        ("USD", ""),
+        ("USD in EUR", ""),
+        ("5 kg in USD", ""),
+        ("$5 + 3 kg", ""),
+        ("$5 / 0", ""),
+    ])
+}
+
+test "currency with fallback rates" {
+    let calc = Calculator.new(Rates.fallback())
+    check_with(calc, [
+        ("1 EUR in USD", "$1.08"),
+        ("100 EUR in JPY", "¥17,442.00"),
+        ("10 EUR in GBP", "£8.35"),
+        ("100 CHF in CHF", "100.00 CHF"),
+        ("10 TRY in EUR", "€0.18"),
+        ("100 XYZ in EUR", ""),
+    ])
+}
+
+test "currency offline without rates" {
+    let calc = Calculator.new(Rates { base: "EUR", date: "", rates: Map.new() })
+    check_with(calc, [
+        ("€5", "€5.00"),
+        ("5 EUR + 2", "€7.00"),
+        ("100 USD in EUR", ""),
+        ("$5", ""),
+        ("5 km in m", "5,000 m"),
+    ])
+}
+
+test "output formats" {
+    check_lines([
+        ("255 in hex", "0xFF"),
+        ("255 to hex", "0xFF"),
+        ("255 in hexadecimal", "0xFF"),
+        ("5 in bin", "0b101"),
+        ("5 in binary", "0b101"),
+        ("8 in oct", "0o10"),
+        ("8 in octal", "0o10"),
+        ("1500 in sci", "1.5e3"),
+        ("1500 in scientific", "1.5e3"),
+        ("0.00015 in sci", "1.5e-4"),
+        ("0xFF in dec", "255"),
+        ("-255 in hex", "-0xFF"),
+        ("0 in hex", "0x0"),
+        ("0b1111 + 1 in hex", "0x10"),
+        ("2^53 in hex", "0x20000000000000"),
+        ("1500 m in sci", "1.5e3 m"),
+        ("1.5 in hex", ""),
+        ("5 km in hex", ""),
+        ("10% in hex", ""),
+    ])
+}
+
+test "dangling conversion keywords" {
+    check_lines([
+        ("5 kg in", ""),
+        ("5 km in", ""),
+        ("5 KG IN", ""),
+        ("$5 in", ""),
+        ("5% in", ""),
+        ("5 kg in in", ""),
+        ("5 km to", ""),
+        ("5 km as", ""),
+        ("5 km into", ""),
+        ("5 km in 30 min", ""),
+        ("USD 100 in", ""),
+        ("5 in", "5 in"),
+        ("5 in cm", "12.7 cm"),
+        ("5 kg", "5 kg"),
+    ])
+    check_docs([
+        ("price = 100 EUR\nprice in\nprice in USD", ["€100.00", "", "$200.00"]),
+    ])
+}
+
+test "currency code prefix" {
+    check_lines([
+        ("USD 100", "$100.00"),
+        ("usd 100", "$100.00"),
+        ("usd 1k", "$1,000.00"),
+        ("EUR 20.5", "€20.50"),
+        ("EUR 20.5 in USD", "$41.00"),
+        ("USD 100 in eur", "€50.00"),
+        ("GBP 10 to USD", "$40.00"),
+        ("JPY 1,000 in EUR", "€10.00"),
+        ("CHF 10", "10.00 CHF"),
+        ("USD (100)", "$100.00"),
+        ("USD 100 + EUR 20", "$140.00"),
+        ("2 * USD 3", "$6.00"),
+        ("Flight: EUR 350", "€350.00"),
+        ("-USD 5", "-$5.00"),
+        ("TRY 10 in EUR", "€0.25"),
+        ("try 10", ""),
+        ("XYZ 100", ""),
+        ("USD", ""),
+        ("5 USD 100", ""),
+        ("5 $100", ""),
+        ("USD 100 200", ""),
+    ])
+}
+
+test "mixed quantities" {
+    check_lines([
+        ("5 ft 3 in", "5.25 ft"),
+        ("5 ft 11 in in cm", "180.34 cm"),
+        ("-5 ft 3 in", "-5.25 ft"),
+        ("1 h 30 min", "1.5 h"),
+        ("2 h 45 min in min", "165 min"),
+        ("1 h 30 min 30 s in s", "5,430 s"),
+        ("1 h 30 min / 2", "0.75 h"),
+        ("1 meter 20 cm", "1.2 m"),
+        ("5 km 300 m", "5.3 km"),
+        ("1 kg 250 g", "1.25 kg"),
+        ("1 GB 500 MB", "1.5 GB"),
+        ("5 m 3 m", ""),
+        ("3 in 5 ft", ""),
+        ("5 km 30 min", ""),
+        ("20 C 5 F", ""),
+        ("5 USD 3 USD", ""),
+        ("5 kg 3", ""),
+        ("Day 2 hours", ""),
+        ("1 h 30 min meeting", ""),
+        ("5 ft 3 in cm", ""),
+    ])
+}
+
+test "nth roots" {
+    check_lines([
+        ("root 3 27", "3"),
+        ("root(3, 27)", "3"),
+        ("root 3 (27)", "3"),
+        ("root 4 16", "2"),
+        ("root 2 2", "1.414214"),
+        ("root 3 27 + 1", "4"),
+        ("root(3, -8)", "-2"),
+        ("root 3 -27", "-3"),
+        ("root(2, 16 m2)", "4 m"),
+        ("root(0.5, 3)", "9"),
+        ("root 2 -4", ""),
+        ("root 0 5", ""),
+        ("root(2, 5 m)", ""),
+        ("root(27)", ""),
+        ("root 3", ""),
+        ("root", ""),
+        ("root cause", ""),
+    ])
+}
+
+test "realistic notepad" {
+    check_docs([
+        ("Rent: 1,200 USD\nGroceries: 340 USD\nCoffee: $4.50\nSubtotal: sum", ["$1,200.00", "$340.00", "$4.50", "$1,544.50"]),
+        ("tip = 15%\ndinner = 80 USD\ndinner + tip\nvat = 21%\nprice = 100 EUR\nprice + vat\nprice in USD\nprev * 2\nans + 1", ["15%", "$80.00", "$92.00", "21%", "€100.00", "€121.00", "$200.00", "$400.00", "$401.00"]),
+        ("savings: 20% of 3,000\n1.5 hours in minutes\n3 days in hours\n1 TB in GB\n90 km/h in mph\n100 sqm in sq ft\n2 cups in ml\n30 C in F", ["600", "90 min", "72 h", "1,000 GB", "55.92 mph", "1,076.39 ft²", "473.18 ml", "86 °F"]),
+        ("Budget = EUR 2k\nBudget - 15%\nFlight: EUR 350\nHeight: 5 ft 11 in\nTotal: sum", ["€2,000.00", "€1,700.00", "€350.00", "5.92 ft", ""]),
+        ("Meeting at 10:30 with Ana\nCall mom\nVersion 2 notes\nBuy 3 apples\nRun 5 km in 30 min\nMeeting in 5 min\nCall mom at 5\nRoom 12\nTodo: buy 2 kg rice\nHotel: 2 nights * 120 EUR", ["", "", "", "", "", "", "", "", "", ""]),
+    ])
+}
+
+test "labels comments and prose" {
+    check_lines([
+        ("Rent: 1200", "1,200"),
+        ("Rent: $1,200", "$1,200.00"),
+        ("Groceries week 1: 50 + 25", "75"),
+        ("a1: 5", "5"),
+        ("Total: 5 // comment", "5"),
+        ("Note: call John at 3", ""),
+        ("Rent:", ""),
+        ("Rent:1200", ""),
+        ("Time: 10:30", ""),
+        ("10:30", ""),
+        ("https://example.com", ""),
+        ("http://x.com 5", ""),
+        ("// 5 + 5", ""),
+        ("5 + 5 // ten", "10"),
+        ("5 + 5 //ten", "10"),
+        ("5 // 3", "5"),
+        ("5 \"apples\" + 3 \"pears\"", "8"),
+        ("\"just a quote\"", ""),
+        ("call John at 3", ""),
+        ("buy 2 eggs", ""),
+        ("hello world", ""),
+        ("Minutes", ""),
+        ("in", ""),
+        ("Day 2", ""),
+        ("Week 3", ""),
+        ("2 apples", ""),
+        ("I have 5 apples", ""),
+        ("The meeting is in 5 min", ""),
+        ("1st place", ""),
+        ("Total cost", ""),
+        ("e.g. something", ""),
+        ("x", ""),
+        ("a b c", ""),
+        ("don't", ""),
+        ("5 + five", ""),
+        ("what is 2 + 2", ""),
+        ("10 to 20", ""),
+        ("", ""),
+        ("   ", ""),
+    ])
+}
+
+test "errors" {
+    check_lines([
+        ("1/0", ""),
+        ("0/0", ""),
+        ("5 mod 0", ""),
+        ("5 % 0", ""),
+        ("10 km / 0", ""),
+        ("2^1024", ""),
+        ("1e308 * 10", ""),
+        ("unknown + 1", ""),
+        ("2 * foo", ""),
+        ("5 km * 3 kg in m", ""),
+    ])
+}
+
+test "variables" {
+    check_docs([
+        ("x = 5\nx * 2", ["5", "10"]),
+        ("x = 5\nx * 2\nx = 7\nx * 2", ["5", "10", "7", "14"]),
+        ("house rent = 1200\nhouse rent * 12", ["1,200", "14,400"]),
+        ("Rent = 100\nRENT + rent", ["100", "200"]),
+        ("rent = 100\nrent tax = 5\nrent tax * 2\nrent * 2", ["100", "5", "10", "200"]),
+        ("iPhone 15 = 998\nairpods pro = 249\niphone 15 + airpods pro", ["998", "249", "1,247"]),
+        ("m = 3\n5 m", ["3", "15"]),
+        ("e = 3\ne * 2", ["3", "6"]),
+        ("distance = 5 km\ndistance in m", ["5 km", "5,000 m"]),
+        ("price = $20\nprice * 3", ["$20.00", "$60.00"]),
+        ("y * 2\ny = 3\ny * 2", ["", "3", "6"]),
+        ("rent in paris = 5", [""]),
+        ("to = 5", [""]),
+        ("of = 3", [""]),
+        ("5 = 5", [""]),
+        ("= 5", [""]),
+        ("x =", [""]),
+        ("x = foo\nx", ["", ""]),
+        ("x = 5\nx = foo\nx", ["5", "", "5"]),
+        ("r = 2\npi * r^2", ["2", "12.566371"]),
+        ("rate2 = 3\nrate2 * 2", ["3", "6"]),
+        ("x = 5 // comment\nx", ["5", "5"]),
+        ("Total cost = 5 + 5\ntotal cost * 2", ["10", "20"]),
+        ("a = 2\nb = a * 3\nb", ["2", "6", "6"]),
+        ("x = 10\n2x", ["10", "20"]),
+        ("tax = 20%\n100 + tax", ["20%", "120"]),
+        ("x = 255 in hex\nx + 1", ["0xFF", "256"]),
+        ("My var: x = 4\nx", ["4", "4"]),
+    ])
+}
+
+test "prev and ans" {
+    check_docs([
+        ("5\nprev * 2", ["5", "10"]),
+        ("5\nans + 1", ["5", "6"]),
+        ("prev", [""]),
+        ("10\n\nprev", ["10", "", "10"]),
+        ("10\nhello\nprev", ["10", "", "10"]),
+        ("10\n# Head\nprev", ["10", "", "10"]),
+        ("10%\nprev", ["10%", "10%"]),
+        ("3 km\nprev in m", ["3 km", "3,000 m"]),
+        ("2\nprev * prev\nprev * prev", ["2", "4", "16"]),
+    ])
+}
+
+test "block aggregates" {
+    check_docs([
+        ("10\n20\n30\nsum", ["10", "20", "30", "60"]),
+        ("10\n20\ntotal", ["10", "20", "30"]),
+        ("10\n20\nTotal", ["10", "20", "30"]),
+        ("10\n20\navg", ["10", "20", "15"]),
+        ("10\n20\naverage", ["10", "20", "15"]),
+        ("10\n20\nmean", ["10", "20", "15"]),
+        ("10\n20\ncount", ["10", "20", "2"]),
+        ("10\n\n20\nsum", ["10", "", "20", "20"]),
+        ("10\n   \n20\nsum", ["10", "", "20", "20"]),
+        ("10\n# Heading\n20\nsum", ["10", "", "20", "20"]),
+        ("sum", ["0"]),
+        ("avg", [""]),
+        ("count", ["0"]),
+        ("10\n5%\n20\nsum", ["10", "5%", "20", "30"]),
+        ("a = 10\nb = 20\nsum", ["10", "20", "30"]),
+        ("5 km\n3 kg\nsum", ["5 km", "3 kg", ""]),
+        ("1 km\n500 m\nsum", ["1 km", "500 m", "1.5 km"]),
+        ("1 km\n3 km\navg", ["1 km", "3 km", "2 km"]),
+        ("$10\n€5\nsum", ["$10.00", "€5.00", "$20.00"]),
+        ("10\n5 km\nsum", ["10", "5 km", "15 km"]),
+        ("10\nsome text\n20\nsum", ["10", "", "20", "30"]),
+        ("10\n// note\n20\nsum", ["10", "", "20", "30"]),
+        ("10\n20\nsum\nsum", ["10", "20", "30", "30"]),
+        ("10\n20\nsum * 2", ["10", "20", "60"]),
+        ("Rent: 1000\nFood: 500\nTotal: sum", ["1,000", "500", "1,500"]),
+        ("1\n2\n\n3\n4\nsum\n\nsum", ["1", "2", "", "3", "4", "7", "", "0"]),
+    ])
+}
+
+test "copy has no grouping" {
+    let calc = Calculator.new(test_rates())
+    let cases: [(str, str, str)] = [
+        ("1234567.5", "1,234,567.5", "1234567.5"),
+        ("$1,200", "$1,200.00", "$1200.00"),
+        ("1,000 km", "1,000 km", "1000 km"),
+        ("1e20", "1e20", "1e20"),
+        ("20%", "20%", "20%"),
+        ("255 in hex", "0xFF", "0xFF"),
+    ]
+    for (input, display, copy) in cases {
+        assert calc.evaluate_text(input)[0] == .Some(LineResult { display: display.clone(), copy: copy.clone(), negative: false })
+    }
+}
+
+test "negative follows the sign of the value" {
+    let calc = Calculator.new(test_rates())
+    let cases: [(str, bool)] = [
+        ("5 - 8", true),
+        ("-$5", true),
+        ("-5 km", true),
+        ("-10%", true),
+        ("-255 in hex", true),
+        ("5", false),
+        ("0", false),
+        ("-0", false),
+        ("8 - 5", false),
+    ]
+    for (input, negative) in cases {
+        let r = calc.evaluate_text(input)[0]
+        assert r is .Some(x) && x.negative == negative
+    }
+}
+
+test "evaluate honors input kinds" {
+    let calc = Calculator.new(test_rates())
+    let lines: Vec<LineInput> = [
+        LineInput { text: "10", kind: .Math },
+        LineInput { text: "5 + 5", kind: .Ignore },
+        LineInput { text: "20", kind: .Math },
+        LineInput { text: "sum", kind: .Math },
+        LineInput { text: "1 + 1", kind: .Heading },
+        LineInput { text: "sum", kind: .Math },
+        LineInput { text: "", kind: .Ignore },
+        LineInput { text: "7", kind: .Math },
+        LineInput { text: "", kind: .Math },
+        LineInput { text: "sum", kind: .Math },
+    ]
+    let got: Vec<str> = []
+    for r in calc.evaluate(lines) { got.push(shown(r)) }
+    let want: Vec<str> = ["10", "", "20", "30", "", "0", "", "7", "", "0"]
+    assert got == want
+    assert calc.evaluate([]).is_empty()
+}
+
+test "evaluate_text has one result per line" {
+    let calc = Calculator.new(test_rates())
+    assert calc.evaluate_text("# Budget\nRent: 1200\n\nfood = 300\n\n").len() == 6
+}
+
+test "rates parsing" {
+    let json: str = r#"{"amount":1.0,"base":"EUR","date":"2026-12-11","rates":{"USD":1.08,"gbp":0.85,"BAD":-1,"TOOLONG":2}}"#
+    let rates = Rates.from_json(json)?
+    assert rates.base == "EUR"
+    assert rates.date == "2026-12-11"
+    assert rates.rates.lookup("USD") == .Some(1.08)
+    assert rates.rates.lookup("GBP") == .Some(0.85)
+    assert !rates.rates.contains("BAD")
+    assert !rates.rates.contains("TOOLONG")
+
+    let unusable: [str] = [
+        "",
+        "not json",
+        r#"{"message":"not found"}"#,
+        r#"{"amount":1.0,"base":"EUR","date":"x","rates":{}}"#,
+        r#"{"amount":1.0,"base":"EURO","date":"x","rates":{"USD":1.0}}"#,
+    ]
+    for bad in unusable { assert (try Rates.from_json(bad)).ok() is .None }
+
+    assert Rates.from_cache_json(rates.to_json())? == rates
+    assert (try Rates.from_cache_json("{}")).ok() is .None
+}
+
+test "fallback rates are a real ECB snapshot" {
+    let rates = Rates.fallback()
+    assert rates.base == "EUR"
+    assert !rates.date.is_empty()
+    assert rates.rates.len() >= 25
+    let codes: [str] = ["USD", "GBP", "JPY", "CHF", "CAD", "AUD"]
+    for code in codes { assert rates.rates.lookup(code) is .Some(rate) && rate > 0.0 }
+}
+
+test "margin shows compact units but copy keeps precision" {
+    let calc = Calculator.new(Rates.fallback())
+    let cases: [(str, str, str)] = [
+        ("5 km in miles", "3.11 mi", "3.106856 mi"),
+        ("1 inch in m", "0.0254 m", "0.0254 m"),
+        ("1234.5678 m", "1,234.57 m", "1234.5678 m"),
+    ]
+    for (input, display, copy) in cases {
+        assert calc.evaluate_text(input)[0] == .Some(LineResult { display: display.clone(), copy: copy.clone(), negative: false })
+    }
+}

@@ -1,0 +1,163 @@
+/// Dragging list items.
+namespace buffer
+
+// ---- drag to reorder ----
+
+test "list block includes nested children" {
+    let b = buf("- a\n  - a1\n    - a2\n- b\n\n- c\npara")
+    assert b.list_block(0) == .Some(range(0, 3))
+    assert b.list_block(1) == .Some(range(1, 3))
+    // a blank line ends the item
+    assert b.list_block(3) == .Some(range(3, 4))
+    assert b.list_block(5) == .Some(range(5, 6))
+    // not a list item
+    assert b.list_block(6) == .None
+}
+
+test "move list item carries children in one undo step" {
+    let b = buf("- [ ] a\n  - [ ] a1\n- [ ] b\n- [ ] c|")
+    assert b.move_list_item(0, .Sibling { before: 4, indent: 0 } )
+    assert show(b) == "- [ ] b\n- [ ] c|\n- [ ] a\n  - [ ] a1"
+    b.undo()
+    assert show(b) == "- [ ] a\n  - [ ] a1\n- [ ] b\n- [ ] c|"
+
+    // Upwards, with the caret inside the moved item.
+    let b = buf("- a\n- b\n- c|\n  - c1")
+    assert b.move_list_item(2, .Sibling { before: 0, indent: 0 } )
+    assert show(b) == "- c|\n  - c1\n- a\n- b"
+
+    // Moving onto itself or into its own children does nothing.
+    let b = buf("- a\n  - a1\n- b")
+    for before in 0..3 {
+        assert !b.move_list_item(0, .Sibling { before, indent: 0 })
+    }
+    assert !b.move_list_item(0, .Nest { under: 1, indent: 4 } )
+    // not a list item
+    assert !b.move_list_item(3, .Sibling { before: 0, indent: 0 } )
+    assert b.text() == "- a\n  - a1\n- b"
+    assert !b.can_undo()
+
+    // Lines outside the moved region keep the caret.
+    let b = buf("intro|\n- a\n- b\n- c")
+    assert b.move_list_item(3, .Sibling { before: 1, indent: 0 } )
+    assert show(b) == "intro|\n- c\n- a\n- b"
+}
+
+test "moving an item to the end keeps the trailing newline" {
+    let b = buf("- a\n- b\n|")
+    assert b.move_list_item(0, .Sibling { before: 3, indent: 0 } )
+    assert b.text() == "- b\n- a\n"
+    let b = buf("- a\n- b\n\n\n|")
+    assert b.move_list_item(0, .Sibling { before: 5, indent: 0 } )
+    assert b.text() == "- b\n- a\n\n\n"
+    // Already last: nothing moves.
+    let b = buf("- a\n- b\n|")
+    assert !b.move_list_item(1, .Sibling { before: 3, indent: 0 } )
+}
+
+test "nesting reindents the item and its children" {
+    let b = buf("- a\n- b|\n  - b1\n- c")
+    // Under `c`: its first child, one level deeper, `b1` still below `b`.
+    assert b.move_list_item(1, .Nest { under: 3, indent: 2 } )
+    assert show(b) == "- a\n- c\n  - b|\n    - b1"
+    b.undo()
+    assert show(b) == "- a\n- b|\n  - b1\n- c"
+    // In place: `b` becomes `a`'s child and takes `b1` along.
+    assert b.move_list_item(1, .Nest { under: 0, indent: 2 } )
+    assert show(b) == "- a\n  - b|\n    - b1\n- c"
+    // Back out to the top level as a sibling.
+    assert b.move_list_item(1, .Sibling { before: 3, indent: 0 } )
+    assert show(b) == "- a\n- b|\n  - b1\n- c"
+
+    // A caret inside the removed indent stays at the line start.
+    let b = buf("- a\n|  - b")
+    assert b.move_list_item(1, .Sibling { before: 2, indent: 0 } )
+    assert show(b) == "- a\n|- b"
+}
+
+test "resolve drop picks nest or sibling by thirds and x" {
+    let b = buf("- a\n  - a1\n- b\n- c\n\npara")
+    // `a` has a child: nesting lands at the child's indent.
+    assert b.resolve_drop(3, 0, 0.1, false, []) == .Some(.Sibling { before: 0, indent: 0 })
+    // top third ignores x
+    assert b.resolve_drop(3, 0, 0.1, true, []) == .Some(.Sibling { before: 0, indent: 0 })
+    assert b.resolve_drop(3, 0, 1.0 / 3.0, false, []) == .Some(.Nest { under: 0, indent: 2 })
+    assert b.resolve_drop(3, 0, 0.5, false, []) == .Some(.Nest { under: 0, indent: 2 })
+    assert b.resolve_drop(3, 0, 2.0 / 3.0, false, []) == .Some(.Nest { under: 0, indent: 2 })
+    // The gap below a parent is above its first child: that child's sibling.
+    assert b.resolve_drop(3, 0, 0.9, false, []) == .Some(.Sibling { before: 1, indent: 2 })
+    // x past the text nests
+    assert b.resolve_drop(3, 0, 0.9, true, []) == .Some(.Nest { under: 0, indent: 2 })
+    // A leaf: nesting goes one level (2 spaces) deeper.
+    assert b.resolve_drop(3, 1, 0.1, false, []) == .Some(.Sibling { before: 1, indent: 2 })
+    assert b.resolve_drop(3, 1, 0.5, false, []) == .Some(.Nest { under: 1, indent: 4 })
+    assert b.resolve_drop(3, 1, 0.9, false, []) == .Some(.Sibling { before: 2, indent: 2 })
+    // Right above itself: only a change of level moves it.
+    assert b.resolve_drop(3, 2, 0.9, false, []) == .None
+    assert b.resolve_drop(3, 2, 0.5, false, []) == .Some(.Nest { under: 2, indent: 2 })
+    assert b.resolve_drop(3, 2, 0.1, false, []) == .Some(.Sibling { before: 2, indent: 0 })
+    // Over itself, its own subtree, or the blank line right after it.
+    assert b.resolve_drop(3, 3, 0.5, false, []) == .None
+    assert b.resolve_drop(0, 1, 0.5, false, []) == .None
+    assert b.resolve_drop(0, 0, 0.9, true, []) == .None
+    assert b.resolve_drop(3, 4, 0.2, false, []) == .None
+    // Other lines: before or after them, at the top level.
+    assert b.resolve_drop(3, 5, 0.2, false, []) == .Some(.Sibling { before: 5, indent: 0 })
+    assert b.resolve_drop(3, 5, 0.8, true, []) == .Some(.Sibling { before: 6, indent: 0 })
+    // Below the text: after the last non-blank line.
+    assert b.resolve_drop(0, 9, 0.0, false, []) == .Some(.Sibling { before: 6, indent: 0 })
+    assert b.resolve_drop(0, 3, 0.5, false, []) == .Some(.Nest { under: 3, indent: 2 })
+    // Only list items drag.
+    assert b.resolve_drop(5, 0, 0.5, false, []) == .None
+}
+
+test "set image width rewrites only the suffix" {
+    let b = buf("a|\n![](x.png)\n![](y.png){width=90}")
+    assert b.set_image_width(1, 240)
+    assert show(b) == "a|\n![](x.png){width=240}\n![](y.png){width=90}"
+    assert b.set_image_width(2, 120)
+    assert b.line_text(2) == "![](y.png){width=120}"
+    // unchanged
+    assert !b.set_image_width(2, 120)
+    // not an image
+    assert !b.set_image_width(0, 120)
+    b.undo()
+    assert b.line_text(2) == "![](y.png){width=90}"
+}
+
+test "drops never land inside a code block" {
+    let b = buf("- a\n```\n- x\n1. y\n```\n- b")
+    let blocks = markdown.code_blocks(markdown.parse_document(b.text()))
+    // a code line is not an item
+    assert b.resolve_drop(5, 2, 0.5, false, blocks) == .None
+    assert b.resolve_drop(5, 3, 0.9, true, blocks) == .None
+    // the opening fence
+    assert b.resolve_drop(5, 1, 0.1, false, blocks) == .None
+    // the closing fence
+    assert b.resolve_drop(5, 4, 0.9, false, blocks) == .None
+    // Below `a`: the gap before the opening fence is outside the code.
+    assert b.resolve_drop(5, 0, 0.9, false, blocks) == .Some(.Sibling { before: 1, indent: 0 })
+    // code is not dragged
+    assert b.resolve_drop(2, 0, 0.1, false, blocks) == .None
+
+    // An unclosed fence runs to the end: nothing lands after it.
+    let b = buf("- a\n- b\n```\n- x")
+    let blocks = markdown.code_blocks(markdown.parse_document(b.text()))
+    assert b.resolve_drop(0, 9, 0.0, false, blocks) == .None
+}
+
+test "resolved drops apply where they point" {
+    let b = buf("- a\n  - a1\n- b\n- c|")
+    let .Some(drop) = b.resolve_drop(3, 1, 0.5, false, []) else { assert false; return }
+    assert b.move_list_item(3, drop)
+    assert show(b) == "- a\n  - a1\n    - c|\n- b"
+    let .Some(drop) = b.resolve_drop(3, 0, 0.9, false, []) else { assert false; return }
+    assert b.move_list_item(3, drop)
+    assert show(b) == "- a\n  - b\n  - a1\n    - c|"
+}
+
+test "a caret below a moved item stays on its text when the indent changes" {
+    let b = buf("- a\n  - b\n- c\nend|")
+    assert b.move_list_item(1, .Sibling { before: 3, indent: 0 })
+    assert show(b) == "- a\n- c\n- b\nend|"
+}

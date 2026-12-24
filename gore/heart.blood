@@ -1,0 +1,65 @@
+namespace gore
+
+/// Beats per minute with nobody typing.
+pub const RESTING_BPM: f32 = 58.0
+pub const MAX_BPM: f32 = 176.0
+
+/// A heart that races with the typing and calms down on its own.
+@derive(Copy)
+pub struct Heart {
+    bpm: f32 = gore.RESTING_BPM
+    /// Where in the beat it is, 0 to 1.
+    phase: f32 = 0.0
+    /// Seconds since the last keystroke.
+    idle: f32 = 1000.0
+}
+
+pub fn Heart.rest() -> Heart { Heart { bpm: gore.RESTING_BPM } }
+
+/// One keystroke. Steady fast typing settles near `MAX_BPM`.
+pub fn Heart.stroke(mut h: Heart, weight: f32) {
+    let room: f32 = (gore.MAX_BPM - h.bpm) / (gore.MAX_BPM - gore.RESTING_BPM)
+    h.bpm += 3.6 * weight * std.f32.max(room, 0.0)
+    h.idle = 0.0
+}
+
+pub fn Heart.tick(mut h: Heart, dt: f32) {
+    h.idle += dt
+    // Calms slowly at first and faster once the hands are off the keys.
+    let rate: f32 = if h.idle > 1.5 { 0.22 } else { 0.10 }
+    h.bpm += (gore.RESTING_BPM - h.bpm) * std.f32.min(rate * dt, 1.0)
+    let next: f32 = h.phase + h.bpm / 60.0 * dt
+    h.phase = next - next.to_u32().to_f32()
+}
+
+/// Whether the beat is worth drawing. It stops a while after the last keystroke, so an idle note
+/// costs nothing.
+pub fn Heart.beating(h: Heart) -> bool { h.idle < 14.0 }
+
+/// Lub-dub: how hard the walls push now, 0 to 1. It fades out before `beating` turns false.
+pub fn Heart.pulse(h: Heart) -> f32 {
+    let lub: f32 = gore.bump(h.phase, 0.06, 0.055)
+    let dub: f32 = gore.bump(h.phase, 0.30, 0.075) * 0.55
+    let fade: f32 = 1.0 - std.f32.smoothstep(9.0, 14.0, h.idle)
+    let strain: f32 = 0.45 + 0.55 * (h.bpm - gore.RESTING_BPM) / (gore.MAX_BPM - gore.RESTING_BPM)
+    std.f32.min(lub + dub, 1.0) * fade * strain
+}
+
+/// One heartbeat on paper, -1 to 1, for `phase` 0 to 1: P, QRS and T.
+pub fn ecg(phase: f32) -> f32 {
+    gore.bump(phase, 0.14, 0.03) * 0.16
+        - gore.bump(phase, 0.262, 0.010) * 0.16
+        + gore.bump(phase, 0.30, 0.013)
+        - gore.bump(phase, 0.342, 0.014) * 0.32
+        + gore.bump(phase, 0.56, 0.05) * 0.26
+}
+
+/// A smooth hill of height 1 around `at`, about `width` to each side.
+pub fn bump(x: f32, at: f32, width: f32) -> f32 {
+    let d: f32 = (x - at) / width
+    let q: f32 = 1.0 - d * d / 9.0
+    if q <= 0.0 { return 0.0 }
+    let q2: f32 = q * q
+    let q4: f32 = q2 * q2
+    q4 * q4 * q
+}

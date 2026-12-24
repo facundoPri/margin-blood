@@ -1,0 +1,472 @@
+/// Line classifier and inline-span parser for live markdown styling.
+/// All ranges are byte offsets into the line they describe.
+namespace markdown
+
+/// Half-open byte (or line) range.
+@derive(Copy, Eq, Show)
+pub struct Range {
+    pub start: u64
+    pub end: u64
+}
+
+pub fn Range.new(start: u64, end: u64) -> Range { Range { start, end } }
+pub fn Range.len(r: Range) -> u64 { if r.end > r.start { r.end - r.start } else { 0 } }
+pub fn Range.is_empty(r: Range) -> bool { r.end <= r.start }
+pub fn Range.contains(r: Range, at: u64) -> bool { at >= r.start && at < r.end }
+
+@derive(Copy, Eq, Show)
+pub enum LineKind {
+    Blank
+    Paragraph
+    /// `#`..`######`, level 1-6.
+    Heading(u8)
+    /// `- `, `* `, `+ `.
+    Bullet
+    /// `1. ` / `1) `; carries the written number.
+    Ordered(u64)
+    /// `- [ ] ` / `- [x] ` (also `*`/`+`).
+    Task { checked: bool }
+    /// `> `.
+    Quote
+    /// `---`, `***`, `___` (3+).
+    Separator
+    /// A ``` fence line (opening or closing).
+    Fence
+    /// A line inside a fenced block.
+    Code
+}
+
+/// A bullet, numbered or task line.
+pub fn LineKind.is_list(k: LineKind) -> bool { k is .Bullet | .Ordered(_) | .Task { .. } }
+
+@derive(Copy, Eq, Show)
+pub enum InlineStyle { Bold, Italic, BoldItalic, Strike, Code, Link }
+
+@derive(Eq, Show)
+pub struct InlineSpan {
+    /// Whole span including its markers.
+    pub range: Range
+    pub style: InlineStyle
+    /// Syntax characters inside `range` to render dimmed (`**`, `` ` ``, `[`, `](url)`).
+    pub markers: Vec<Range>
+}
+
+@derive(Eq, Show)
+pub struct LineInfo {
+    pub kind: LineKind
+    /// Leading whitespace width in columns (tab = 4), for nested lists.
+    pub indent: u64
+    /// Block syntax prefix (`## `, `- [ ] `, `> `, `1. `); empty range when none.
+    pub marker: Range
+    /// Text after the marker (what the calculator evaluates).
+    pub content: Range
+    /// Inline spans inside `content`, sorted, non-overlapping at top level.
+    pub spans: Vec<InlineSpan>
+}
+
+/// `content` of `line` without inline markers. `line` must be the line this info was parsed from.
+pub fn LineInfo.plain_text(info: LineInfo, line: str) -> str {
+    let out = std.text.with_capacity(info.content.len())
+    let pos = info.content.start
+    for span in info.spans {
+        for marker in span.markers {
+            out.push(line[pos..marker.start])
+            pos = marker.end
+        }
+    }
+    out.push(line[pos..info.content.end])
+    out
+}
+
+/// What pressing Enter at the end of a line should do.
+@derive(Eq, Show)
+pub enum Continuation {
+    /// Not a list line: plain newline.
+    None
+    /// Insert newline followed by this prefix (e.g. `"  - [ ] "`, `"3. "`).
+    Continue(str)
+    /// Empty list item: remove the marker instead of continuing.
+    EndList
+}
+
+/// Classifies lines one at a time, tracking the open code fence.
+@derive(Copy)
+pub struct LineParser {
+    /// Backtick count of the open fence; 0 outside a fenced block.
+    pub open_fence: u64 = 0
+}
+
+/// `raw` is one line without its `\n`; a trailing `\r` is excluded from `content`.
+pub fn LineParser.next(mut p: LineParser, raw: str) -> LineInfo {
+    let line: view str = strip_cr(raw)
+    if fence(line) is .Some(f) {
+        let after: view str = line[f.marker.end..]
+        if p.open_fence > 0 {
+            if f.ticks >= p.open_fence && is_blank(after) {
+                p.open_fence = 0
+                return f.info(line)
+            }
+        } else if !after.contains("`") {
+            p.open_fence = f.ticks
+            return f.info(line)
+        }
+    }
+    if p.open_fence > 0 { code_line(line) } else { classify(line) }
+}
+
+/// Classifies every `\n`-separated line, tracking fenced code blocks. An unterminated fence
+/// turns the rest of the document into code.
+pub fn parse_document(text: str) -> Vec<LineInfo> {
+    let out: Vec<LineInfo> = []
+    let p = LineParser {}
+    let at: u64 = 0
+    while true {
+        let end = std.text.find_byte_in(text, at, text.len(), '\n')
+        out.push(p.next(text[at..end]))
+        if end >= text.len() { break }
+        at = end + 1
+    }
+    out
+}
+
+/// `- [ ] x` <-> `- [x] x`; `.None` when the line is not a task.
+pub fn toggle_task(line: str) -> Option<str> {
+    let info = classify(strip_cr(line))
+    let .Task { checked } = info.kind else { return .None }
+    // The marker is `- [?] `: the check character sits 3 bytes in.
+    let check = info.marker.start + 3
+    let out = std.text.with_capacity(line.len())
+    out.push(line[..check])
+    out.push(if checked { " " } else { "x" })
+    out.push(line[check + 1..])
+    .Some(out)
+}
+
+/// What Enter does at the end of the line `raw`.
+pub fn continuation(raw: str) -> Continuation {
+    let line: view str = strip_cr(raw)
+    let info = classify(line)
+    let start = info.marker.start
+    let empty = is_blank(line[info.content.start..info.content.end])
+    if empty && info.kind.is_list() { return .EndList }
+    let out: str = line[..start].clone()
+    match info.kind {
+        .Bullet => {
+            out.push(line[start..start + 1])
+            out.push(" ")
+        }
+        .Task { .. } => {
+            out.push(line[start..start + 1])
+            out.push(" [ ] ")
+        }
+        .Ordered(n) => {
+            out.push_u64(n + 1)
+            out.push(line[info.marker.end - 2..info.marker.end - 1])
+            out.push(" ")
+        }
+        .Quote => {
+            // Repeat the whole `> > ` nesting; `>>` stays `>>`.
+            let depth_end = start
+            while depth_end < line.len() && is_quote_byte(line.byte(depth_end)) { depth_end += 1 }
+            if depth_end == line.len() { return .EndList }
+            for word in std.text.split_whitespace(line[start..depth_end]) {
+                out.push(word)
+                out.push(" ")
+            }
+        }
+        _ => return .None
+    }
+    .Continue(out)
+}
+
+priv fn is_quote_byte(b: u8) -> bool { b == '>' || b == ' ' || b == '\t' }
+
+/// Nesting depth (0 = top level) of every list line; 0 for other lines. A deeper indent than the
+/// enclosing item opens a level; returning to an earlier indent closes the levels opened after it.
+/// Blank lines keep the list open, any other line ends it.
+pub fn list_levels(infos: [LineInfo]) -> Vec<u64> {
+    let stack: Vec<u64> = []
+    let out: Vec<u64> = Vec.with_capacity(infos.len())
+    for info in infos {
+        if info.kind.is_list() {
+            while stack.len() > 0 && stack[stack.len() - 1] > info.indent { stack.truncate(stack.len() - 1) }
+            if stack.len() == 0 || stack[stack.len() - 1] != info.indent { stack.push(info.indent) }
+            out.push(stack.len() - 1)
+        } else {
+            if !(info.kind is .Blank) { stack.clear() }
+            out.push(0)
+        }
+    }
+    out
+}
+
+/// The path range of a line that is only an image reference, `![alt](path)` (surrounding
+/// whitespace allowed), optionally followed by `{width=320}`. `.None` for any other line,
+/// including an empty path.
+pub fn image_ref(line: str) -> Option<Range> {
+    let end = image_without_width(line).end
+    let start = line.len() - trim_start(line).len()
+    if end < start || !line[start..end].starts_with("![") { return .None }
+    let close = std.text.find_sub_in(line, start + 2, end, "](") ?? { return .None }
+    for i in start + 2..close {
+        if line.byte(i) == '[' || line.byte(i) == ']' { return .None }
+    }
+    let path_start = close + 2
+    if end <= path_start || line.byte(end - 1) != ')' { return .None }
+    let inner: view str = line[path_start..end - 1]
+    let path: view str = trim(inner)
+    if path.is_empty() || path.contains("(") || path.contains(")") { return .None }
+    for c in path.chars() {
+        if std.text.is_whitespace(std.text.Char(c)) { return .None }
+    }
+    let offset = path_start + inner.len() - trim_start(inner).len()
+    .Some(Range { start: offset, end: offset + path.len() })
+}
+
+/// The display width (points) stored on an image line, `{width=320}` after the reference;
+/// `.None` for a plain reference or any other line.
+pub fn image_width(line: str) -> Option<u32> {
+    if image_ref(line) is .None { return .None }
+    image_without_width(line).width
+}
+
+/// `line` (an image reference) with its display width set to `width` points, replacing any
+/// previous width; `.None` when `line` is not an image reference. Whitespace before the
+/// reference is kept.
+pub fn set_image_width(line: str, width: u32) -> Option<str> {
+    let .Some(path) = image_ref(line) else { return .None }
+    let .Some(paren) = std.text.find_sub_in(line, path.end, line.len(), ")") else { return .None }
+    let out: str = line[..paren + 1].clone()
+    out.push("{width=${width}}")
+    .Some(out)
+}
+
+@derive(Copy)
+priv struct Unwidthed {
+    end: u64
+    width: Option<u32>
+}
+
+/// Where `line` ends without trailing whitespace and a trailing `{width=N}`, and that width
+/// (only when the suffix parses).
+priv fn image_without_width(line: str) -> Unwidthed {
+    let end = trim_end(line).len()
+    let plain = Unwidthed { end, width: .None }
+    if end == 0 || line.byte(end - 1) != '}' { return plain }
+    let head: view str = line[..end - 1]
+    let open = head.rfind("{width=") ?? { return plain }
+    let digits: view str = head[open + 7..]
+    if digits.is_empty() { return plain }
+    let n: u64 = 0
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < '0' || b > '9' { return plain }
+        n = n * 10 + (b - '0').to_u64()
+        if n > 4294967295 { return plain }
+    }
+    if n == 0 { return plain }
+    Unwidthed { end: open, width: .Some(n.to_u32()) }
+}
+
+/// A fenced code block: its opening fence line and its closing fence line (`.None` when the
+/// fence is never closed and the block runs to the end).
+@derive(Copy, Eq, Show)
+pub struct CodeBlock {
+    pub open: u64
+    pub close: Option<u64>
+}
+
+/// Every line of the block, fences included, for a document of `line_count` lines.
+pub fn CodeBlock.lines(b: CodeBlock, line_count: u64) -> Range {
+    let end = if b.close is .Some(close) { close + 1 } else { line_count }
+    Range { start: b.open, end }
+}
+
+/// The lines between the fences.
+pub fn CodeBlock.body(b: CodeBlock, line_count: u64) -> Range {
+    Range { start: b.open + 1, end: std.num.max(b.close ?? line_count, b.open + 1) }
+}
+
+/// The fenced code blocks of a parsed document, in order.
+pub fn code_blocks(infos: [LineInfo]) -> Vec<CodeBlock> {
+    let blocks: Vec<CodeBlock> = []
+    let open: Option<u64> = .None
+    for i in 0..infos.len() {
+        if !(infos[i].kind is .Fence) { continue }
+        if open is .Some(start) {
+            blocks.push(CodeBlock { open: start, close: .Some(i) })
+            open = .None
+        } else {
+            open = .Some(i)
+        }
+    }
+    if open is .Some(start) { blocks.push(CodeBlock { open: start, close: .None }) }
+    blocks
+}
+
+/// The language named on an opening fence (```` ```rust ```` -> `"rust"`): its first word;
+/// `.None` when the fence names none.
+pub fn fence_language(raw: str) -> Option<str> {
+    let line: view str = strip_cr(raw)
+    let .Some(f) = fence(line) else { return .None }
+    let rest: view str = trim_start(line[f.marker.end..])
+    if rest.is_empty() { return .None }
+    let end: u64 = 0
+    while end < rest.len() {
+        let d = std.text.decode_char(rest, end)
+        if std.text.is_whitespace(d.c) { break }
+        end += d.len
+    }
+    .Some(rest[..end].clone())
+}
+
+/// The text of `raw`, one line, after its block marker, trimmed (`"## Plan"` -> `"Plan"`). Inline markers
+/// are kept; see [[LineInfo.plain_text]] to drop them.
+pub fn strip_markers(raw: str) -> str {
+    let line: view str = strip_cr(raw)
+    let content = classify(line).content
+    trim(line[content.start..content.end]).to_owned()
+}
+
+// ---- block classification ----
+
+priv fn strip_cr(line: str) -> view str {
+    if line.ends_with("\r") { line[..line.len() - 1] } else { line[..] }
+}
+
+@derive(Copy)
+priv struct Lead {
+    bytes: u64
+    cols: u64
+}
+
+/// Byte length and column width (tab = 4) of the leading spaces/tabs.
+priv fn leading_whitespace(line: str) -> Lead {
+    let lead = Lead { bytes: 0, cols: 0 }
+    while lead.bytes < line.len() {
+        let b = line.byte(lead.bytes)
+        if b == ' ' { lead.cols += 1 } else if b == '\t' { lead.cols += 4 } else { break }
+        lead.bytes += 1
+    }
+    lead
+}
+
+priv fn is_space_at(line: str, at: u64) -> bool {
+    at < line.len() && (line.byte(at) == ' ' || line.byte(at) == '\t')
+}
+
+priv fn byte_is(line: str, at: u64, b: u8) -> bool { at < line.len() && line.byte(at) == b }
+
+/// How many bytes equal to the one at `i` follow it, itself included.
+priv fn run_len(s: str, i: u64) -> u64 {
+    let b = s.byte(i)
+    let j = i + 1
+    while j < s.len() && s.byte(j) == b { j += 1 }
+    j - i
+}
+
+@derive(Copy)
+priv struct FenceLine {
+    indent: u64
+    ticks: u64
+    marker: Range
+}
+
+priv fn FenceLine.info(f: FenceLine, line: str) -> LineInfo {
+    LineInfo { kind: .Fence, indent: f.indent, marker: f.marker, content: Range { start: f.marker.end, end: line.len() }, spans: [] }
+}
+
+priv fn fence(line: str) -> Option<FenceLine> {
+    let ws = leading_whitespace(line)
+    if !byte_is(line, ws.bytes, '`') { return .None }
+    let ticks = run_len(line, ws.bytes)
+    if ticks < 3 { return .None }
+    .Some(FenceLine { indent: ws.cols, ticks, marker: Range { start: ws.bytes, end: ws.bytes + ticks } })
+}
+
+priv fn code_line(line: str) -> LineInfo {
+    LineInfo {
+        kind: .Code
+        indent: leading_whitespace(line).cols
+        marker: Range { start: 0, end: 0 }
+        content: Range { start: 0, end: line.len() }
+        spans: []
+    }
+}
+
+/// The kind of a line with a block marker, and the marker's byte length.
+@derive(Copy)
+priv struct Block {
+    kind: LineKind
+    len: u64
+}
+
+/// Classifies one line outside a fenced block. `line` has no trailing `\r`.
+priv fn classify(line: str) -> LineInfo {
+    let lead = leading_whitespace(line)
+    let ws = lead.bytes
+    let end = line.len()
+    if is_blank(line[ws..]) {
+        return LineInfo { kind: .Blank, indent: lead.cols, marker: Range { start: ws, end: ws }, content: Range { start: ws, end }, spans: [] }
+    }
+    if is_separator(line, ws) {
+        return LineInfo {
+            kind: .Separator
+            indent: lead.cols
+            marker: Range { start: ws, end: trim_end(line).len() }
+            content: Range { start: end, end }
+            spans: []
+        }
+    }
+    let b = block_at(line, ws)
+    let content = Range { start: ws + b.len, end }
+    LineInfo { kind: b.kind, indent: lead.cols, marker: Range { start: ws, end: ws + b.len }, content, spans: inline_spans(line, content) }
+}
+
+priv fn block_at(line: str, ws: u64) -> Block {
+    let first = line.byte(ws)
+    if first == '#' {
+        let level = run_len(line, ws)
+        if level <= 6 && is_space_at(line, ws + level) { return Block { kind: .Heading(level.to_u8()), len: level + 1 } }
+    } else if first == '-' || first == '*' || first == '+' {
+        if is_space_at(line, ws + 1) {
+            if byte_is(line, ws + 2, '[') && byte_is(line, ws + 4, ']') {
+                let mark = line.byte(ws + 3)
+                if mark == ' ' || mark == 'x' || mark == 'X' {
+                    let task: LineKind = .Task { checked: mark != ' ' }
+                    if ws + 5 == line.len() { return Block { kind: task, len: 5 } }
+                    if is_space_at(line, ws + 5) { return Block { kind: task, len: 6 } }
+                }
+            }
+            return Block { kind: .Bullet, len: 2 }
+        }
+    } else if first >= '0' && first <= '9' {
+        let digits: u64 = 0
+        let n: u64 = 0
+        while digits < 10 && ws + digits < line.len() {
+            let d = line.byte(ws + digits)
+            if d < '0' || d > '9' { break }
+            n = n * 10 + (d - '0').to_u64()
+            digits += 1
+        }
+        let delim = ws + digits
+        if digits <= 9 && (byte_is(line, delim, '.') || byte_is(line, delim, ')')) && is_space_at(line, delim + 1) {
+            return Block { kind: .Ordered(n), len: digits + 2 }
+        }
+    } else if first == '>' {
+        return Block { kind: .Quote, len: if is_space_at(line, ws + 1) { 2 } else { 1 } }
+    }
+    Block { kind: .Paragraph, len: 0 }
+}
+
+/// 3+ of the same `-`, `*` or `_`, optionally separated by spaces/tabs.
+priv fn is_separator(line: str, ws: u64) -> bool {
+    let c = line.byte(ws)
+    if c != '-' && c != '*' && c != '_' { return false }
+    let count: u64 = 0
+    for i in ws..line.len() {
+        let b = line.byte(i)
+        if b == c { count += 1 } else if b != ' ' && b != '\t' { return false }
+    }
+    count >= 3
+}

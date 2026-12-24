@@ -1,0 +1,43 @@
+/// Document evaluation: shared variables, `prev`, and `sum` blocks.
+namespace calc
+
+priv struct Document {
+    vars: Vec<Variable> = []
+    /// Non-percent, non-aggregate results since the last blank line or heading.
+    block: Vec<Value> = []
+    prev: Option<Value> = .None
+}
+
+priv fn evaluate_lines(rates: Rates, lines: [LineInput]) -> Vec<Option<LineResult>> {
+    let doc = Document {}
+    let out: Vec<Option<LineResult>> = []
+    for line in lines {
+        let blank = line.kind == .Math && skip_space(line.text, 0) == line.text.len()
+        if blank || line.kind == .Heading { doc.block.clear() }
+        out.push(if blank || line.kind != .Math { .None } else { doc.line(rates, line.text) })
+    }
+    out
+}
+
+priv fn Document.line(mut doc: Document, rates: Rates, text: str) -> Option<LineResult> {
+    let stripped = strip_comments(text)
+    let parts = body(stripped, label_end(stripped))?
+    let toks = lex(parts.expr)?
+    let out = evaluate_line(Ctx { toks, rates, vars: doc.vars, block: doc.block, prev: doc.prev })?
+    let result = line_result(out.value, out.format)?
+
+    if !out.aggregate && out.value is .Qty(_) { doc.block.push(out.value.clone()) }
+    if !parts.name.is_empty() { doc.assign(parts.name, out.value) }
+    doc.prev = .Some(out.value.clone())
+    .Some(result)
+}
+
+priv fn Document.assign(mut doc: Document, words: Vec<str>, value: Value) {
+    for i in 0..doc.vars.len() {
+        if doc.vars[i].words == words {
+            doc.vars[i].value = value.clone()
+            return
+        }
+    }
+    doc.vars.push(Variable { words: words.clone(), value: value.clone() })
+}

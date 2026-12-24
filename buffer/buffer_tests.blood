@@ -1,0 +1,633 @@
+/// Motion, editing, lines, undo, UTF-16 and IME.
+namespace buffer
+
+/// Builds a buffer from text with `|` marking the caret, or `«` `»` marking anchor and
+/// head of a selection.
+priv fn buf(spec: str) -> Buffer {
+    let text = ""
+    let caret: Option<u64> = .None
+    let open: Option<u64> = .None
+    let close: Option<u64> = .None
+    for c in spec.chars() {
+        match c {
+            '|' => caret = .Some(text.len())
+            '«' => open = .Some(text.len())
+            '»' => close = .Some(text.len())
+            _ => text.push_scalar(c)
+        }
+    }
+    let b = Buffer.new(text)
+    let at = caret ?? text.len()
+    let from = at
+    let to = at
+    if caret is .None && open is .Some(a) && close is .Some(h) {
+        from = a
+        to = h
+    }
+    b.set_selection(from, to)
+    b
+}
+
+/// Renders the buffer back into the `buf` notation.
+priv fn show(b: Buffer) -> str {
+    let r = b.selection()
+    let t = b.text()
+    if r.start == r.end { "${t[..r.start]}|${t[r.start..]}" } else { "${t[..r.start]}«${t[r.start..r.end]}»${t[r.end..]}" }
+}
+
+priv fn type_text(mut b: Buffer, text: str) {
+    let at: u64 = 0
+    while at < text.len() {
+        let end = at + text.decode_char(at).len
+        b.insert(text[at..end])
+        at = end
+    }
+}
+
+// ---- basics ----
+
+test "new buffer has caret at start" {
+    let b = Buffer.new("hello")
+    assert b.cursor() == 0
+    assert b.selection() == range(0, 0)
+    assert b.text() == "hello"
+}
+
+test "default buffer is empty with one line" {
+    let b = Buffer.new("")
+    assert b.text() == ""
+    assert b.line_count() == 1
+    assert b.line_range(0) == range(0, 0)
+}
+
+test "set text moves caret to end and clears history" {
+    let b = Buffer.new("a")
+    b.move_doc_end(false)
+    b.insert("b")
+    b.set_text("xyz")
+    assert show(b) == "xyz|"
+    assert !b.undo()
+}
+
+test "version increments on every change only" {
+    let b = Buffer.new("ab")
+    let v0 = b.version()
+    b.move_right(false)
+    assert b.version() == v0
+    b.insert("x")
+    let v1 = b.version()
+    assert v1 > v0
+    b.undo()
+    assert b.version() > v1
+    let v2 = b.version()
+    b.set_text("q")
+    assert b.version() > v2
+}
+
+test "empty edit is a noop" {
+    let b = Buffer.new("ab")
+    let v = b.version()
+    b.insert("")
+    assert b.version() == v
+    assert !b.undo()
+}
+
+// ---- selection ----
+
+test "set selection clamps and snaps to char boundaries" {
+    let b = Buffer.new("é!")
+    b.set_selection(1, 99)
+    assert b.anchor() == 0
+    assert b.cursor() == 3
+}
+
+test "selection is ordered and selected text matches" {
+    let b = Buffer.new("hello world")
+    b.set_selection(8, 2)
+    assert b.selection() == range(2, 8)
+    assert b.selected_text() == "llo wo"
+    assert b.cursor() == 2
+    assert b.anchor() == 8
+}
+
+test "move to with extend keeps anchor" {
+    let b = buf("ab|cd")
+    b.move_to(4, true)
+    assert show(b) == "ab«cd»"
+    b.move_to(0, false)
+    assert show(b) == "|abcd"
+}
+
+test "select all selects everything" {
+    let b = buf("a|b\nc")
+    b.select_all()
+    assert b.selection() == range(0, 4)
+}
+
+test "word range at selects word" {
+    let b = Buffer.new("hello brave world")
+    assert b.word_range_at(8) == range(6, 11)
+    assert b.word_range_at(6) == range(6, 11)
+}
+
+test "word range at word end selects word before" {
+    let b = Buffer.new("hello")
+    assert b.word_range_at(5) == range(0, 5)
+}
+
+test "word range at whitespace selects run" {
+    let b = Buffer.new("a   b")
+    assert b.word_range_at(2) == range(1, 4)
+}
+
+test "word range at punctuation selects run" {
+    let b = Buffer.new("x --> y")
+    assert b.word_range_at(3) == range(2, 5)
+}
+
+test "word range at empty line is empty" {
+    let b = Buffer.new("a\n\nb")
+    assert b.word_range_at(2) == range(2, 2)
+}
+
+test "word range does not cross lines" {
+    let b = Buffer.new("foo\nbar")
+    assert b.word_range_at(4) == range(4, 7)
+    assert b.word_range_at(3) == range(0, 3)
+}
+
+test "word range handles unicode words" {
+    let b = Buffer.new("über café")
+    assert b.word_range_at(1) == range(0, 5)
+}
+
+// ---- horizontal motion ----
+
+test "move left right by char" {
+    let b = buf("ab|c")
+    b.move_left(false)
+    assert show(b) == "a|bc"
+    b.move_right(false)
+    b.move_right(false)
+    assert show(b) == "abc|"
+    b.move_right(false)
+    assert show(b) == "abc|"
+}
+
+test "move left at start stays" {
+    let b = buf("|abc")
+    b.move_left(false)
+    assert show(b) == "|abc"
+}
+
+test "move left collapses selection to start" {
+    let b = buf("a«bc»d")
+    b.move_left(false)
+    assert show(b) == "a|bcd"
+}
+
+test "move right collapses selection to end" {
+    let b = buf("a«bc»d")
+    b.move_right(false)
+    assert show(b) == "abc|d"
+}
+
+test "shift motion extends selection" {
+    let b = buf("ab|cd")
+    b.move_right(true)
+    b.move_right(true)
+    assert show(b) == "ab«cd»"
+    b.move_left(true)
+    assert show(b) == "ab«c»d"
+}
+
+test "move by grapheme over emoji and combining marks" {
+    let b = Buffer.new("👍🏽e\u{301}x")
+    b.move_right(false)
+    assert b.cursor() == "👍🏽".len()
+    b.move_right(false)
+    assert b.cursor() == "👍🏽e\u{301}".len()
+    b.move_left(false)
+    b.move_left(false)
+    assert b.cursor() == 0
+}
+
+test "move right crosses newline" {
+    let b = buf("a|\nb")
+    b.move_right(false)
+    assert show(b) == "a\n|b"
+}
+
+test "word right skips to end of next word" {
+    let b = buf("|hello world")
+    b.move_word_right(false)
+    assert show(b) == "hello| world"
+    b.move_word_right(false)
+    assert show(b) == "hello world|"
+}
+
+test "word right skips punctuation and newlines" {
+    let b = buf("foo|, (bar)\nbaz")
+    b.move_word_right(false)
+    assert show(b) == "foo, (bar|)\nbaz"
+    b.move_word_right(false)
+    assert show(b) == "foo, (bar)\nbaz|"
+}
+
+test "word left skips to start of previous word" {
+    let b = buf("hello world|")
+    b.move_word_left(false)
+    assert show(b) == "hello |world"
+    b.move_word_left(false)
+    assert show(b) == "|hello world"
+    b.move_word_left(false)
+    assert show(b) == "|hello world"
+}
+
+test "word left from inside word goes to its start" {
+    let b = buf("one tw|o")
+    b.move_word_left(false)
+    assert show(b) == "one |two"
+}
+
+test "word left skips punctuation" {
+    let b = buf("a.b -- |c")
+    b.move_word_left(false)
+    assert show(b) == "a.|b -- c"
+}
+
+test "word motion extends selection" {
+    let b = buf("|ab cd")
+    b.move_word_right(true)
+    assert show(b) == "«ab» cd"
+}
+
+test "line start and end are logical" {
+    let b = buf("one\ntw|o\nthree")
+    b.move_line_start(false)
+    assert show(b) == "one\n|two\nthree"
+    b.move_line_end(false)
+    assert show(b) == "one\ntwo|\nthree"
+}
+
+test "line end with extend selects" {
+    let b = buf("a|bc\nd")
+    b.move_line_end(true)
+    assert show(b) == "a«bc»\nd"
+}
+
+test "doc start and end" {
+    let b = buf("a\nb|\nc")
+    b.move_doc_end(false)
+    assert show(b) == "a\nb\nc|"
+    b.move_doc_start(true)
+    assert b.selection() == range(0, 5)
+    assert b.cursor() == 0
+}
+
+// ---- editing ----
+
+test "insert replaces selection" {
+    let b = buf("a«bc»d")
+    b.insert("X")
+    assert show(b) == "aX|d"
+}
+
+test "insert multiline text updates lines" {
+    let b = buf("ab|")
+    b.insert("1\n2\n3")
+    assert b.line_count() == 3
+    assert b.line_text(2) == "3"
+    assert show(b) == "ab1\n2\n3|"
+}
+
+test "replace range places caret after insert" {
+    let b = buf("|hello")
+    b.replace_range(range(1, 3), "EY")
+    assert show(b) == "hEY|lo"
+}
+
+test "replace range clamps out of bounds" {
+    let b = Buffer.new("ab")
+    b.replace_range(range(1, 10), "Z")
+    assert b.text() == "aZ"
+}
+
+test "backspace deletes previous grapheme" {
+    let b = Buffer.new("a👍🏽")
+    b.move_doc_end(false)
+    b.backspace()
+    assert show(b) == "a|"
+    b.backspace()
+    b.backspace()
+    assert show(b) == "|"
+}
+
+test "backspace deletes selection" {
+    let b = buf("a«bc»d")
+    b.backspace()
+    assert show(b) == "a|d"
+}
+
+test "backspace joins lines" {
+    let b = buf("a\n|b")
+    b.backspace()
+    assert show(b) == "a|b"
+    assert b.line_count() == 1
+}
+
+test "delete forward deletes next grapheme" {
+    let b = buf("a|e\u{301}b")
+    b.delete_forward()
+    assert show(b) == "a|b"
+    b.move_doc_end(false)
+    b.delete_forward()
+    assert show(b) == "ab|"
+}
+
+test "delete forward deletes selection" {
+    let b = buf("«ab»c")
+    b.delete_forward()
+    assert show(b) == "|c"
+}
+
+test "delete word backward removes word and space" {
+    let b = buf("hello world|")
+    b.delete_word_backward()
+    assert show(b) == "hello |"
+    b.delete_word_backward()
+    assert show(b) == "|"
+}
+
+test "delete word backward with selection deletes selection" {
+    let b = buf("a «bc» d")
+    b.delete_word_backward()
+    assert show(b) == "a | d"
+}
+
+test "delete to line start removes line prefix" {
+    let b = buf("keep\nremove th|is")
+    b.delete_to_line_start()
+    assert show(b) == "keep\n|is"
+}
+
+test "delete to line start at column zero joins lines" {
+    let b = buf("a\n|b")
+    b.delete_to_line_start()
+    assert show(b) == "a|b"
+}
+
+// ---- lines ----
+
+test "line ranges exclude newlines" {
+    let b = Buffer.new("ab\n\ncde\n")
+    assert b.line_count() == 4
+    assert b.line_range(0) == range(0, 2)
+    assert b.line_range(1) == range(3, 3)
+    assert b.line_range(2) == range(4, 7)
+    assert b.line_range(3) == range(8, 8)
+    assert b.line_range(9) == range(8, 8)
+}
+
+test "line of maps offsets including newline position" {
+    let b = Buffer.new("ab\ncd")
+    assert b.line_of(0) == 0
+    assert b.line_of(2) == 0
+    assert b.line_of(3) == 1
+    assert b.line_of(5) == 1
+    assert b.line_of(100) == 1
+}
+
+test "line index stays correct after edits" {
+    let b = buf("a\nb|\nc")
+    b.insert("\nx")
+    assert b.line_count() == 4
+    assert b.line_text(2) == "x"
+    b.undo()
+    assert b.line_count() == 3
+    assert b.line_text(2) == "c"
+}
+
+// ---- undo ----
+
+test "typing a word undoes as one group" {
+    let b = Buffer.new("")
+    type_text(mut b, "hello")
+    assert b.undo()
+    assert show(b) == "|"
+    assert !b.undo()
+}
+
+test "undo groups break at whitespace after a word" {
+    let b = Buffer.new("")
+    type_text(mut b, "hello world")
+    b.undo()
+    assert show(b) == "hello|"
+    b.undo()
+    assert show(b) == "|"
+}
+
+test "break undo group splits typing" {
+    let b = Buffer.new("")
+    type_text(mut b, "ab")
+    b.break_undo_group()
+    type_text(mut b, "cd")
+    b.undo()
+    assert show(b) == "ab|"
+}
+
+test "caret motion breaks undo group" {
+    let b = Buffer.new("")
+    type_text(mut b, "ab")
+    b.move_left(false)
+    b.move_right(false)
+    type_text(mut b, "c")
+    b.undo()
+    assert b.text() == "ab"
+}
+
+test "consecutive backspaces coalesce" {
+    let b = Buffer.new("hello")
+    b.move_doc_end(false)
+    b.backspace()
+    b.backspace()
+    b.backspace()
+    assert b.text() == "he"
+    b.undo()
+    assert show(b) == "hello|"
+}
+
+test "consecutive forward deletes coalesce" {
+    let b = buf("|abcd")
+    b.delete_forward()
+    b.delete_forward()
+    b.undo()
+    assert show(b) == "|abcd"
+}
+
+test "typing then deleting are separate groups" {
+    let b = Buffer.new("")
+    type_text(mut b, "abc")
+    b.backspace()
+    b.undo()
+    assert show(b) == "abc|"
+    b.undo()
+    assert show(b) == "|"
+}
+
+test "paste is its own group" {
+    let b = Buffer.new("")
+    type_text(mut b, "ab")
+    b.insert("PASTED")
+    b.undo()
+    assert show(b) == "ab|"
+}
+
+test "undo restores selection" {
+    let b = buf("a«bc»d")
+    b.insert("X")
+    b.undo()
+    assert show(b) == "a«bc»d"
+}
+
+test "redo reapplies and restores caret" {
+    let b = Buffer.new("")
+    type_text(mut b, "abc")
+    b.undo()
+    assert b.redo()
+    assert show(b) == "abc|"
+    assert !b.redo()
+}
+
+test "new edit clears redo" {
+    let b = Buffer.new("")
+    type_text(mut b, "abc")
+    b.undo()
+    b.insert("x")
+    assert !b.redo()
+    assert b.text() == "x"
+}
+
+test "undo redo multiple groups roundtrip" {
+    let b = Buffer.new("")
+    type_text(mut b, "one two three")
+    while b.undo() { }
+    assert b.text() == ""
+    while b.redo() { }
+    assert show(b) == "one two three|"
+}
+
+test "undo of multi line command is one step" {
+    let b = buf("«a\nb\nc»")
+    b.toggle_block(.Bullet)
+    assert b.text() == "- a\n- b\n- c"
+    b.undo()
+    assert b.text() == "a\nb\nc"
+    b.redo()
+    assert b.text() == "- a\n- b\n- c"
+}
+
+test "can undo and redo report state" {
+    let b = Buffer.new("")
+    assert !b.can_undo()
+    b.insert("a")
+    assert b.can_undo()
+    b.undo()
+    assert b.can_redo()
+}
+
+// ---- utf-16 ----
+
+test "utf16 mapping ascii is identity" {
+    let b = Buffer.new("hello")
+    assert b.offset_to_utf16(3) == 3
+    assert b.offset_from_utf16(3) == 3
+}
+
+test "utf16 mapping multibyte and astral" {
+    let b = Buffer.new("é😀x")
+    // é: 2 bytes / 1 unit; 😀: 4 bytes / 2 units.
+    assert b.offset_to_utf16(2) == 1
+    assert b.offset_to_utf16(6) == 3
+    assert b.offset_to_utf16(7) == 4
+    assert b.offset_from_utf16(1) == 2
+    assert b.offset_from_utf16(3) == 6
+    assert b.offset_from_utf16(4) == 7
+}
+
+test "utf16 inside surrogate pair snaps to char start" {
+    let b = Buffer.new("😀")
+    assert b.offset_from_utf16(1) == 0
+}
+
+test "utf16 out of range clamps" {
+    let b = Buffer.new("ab")
+    assert b.offset_from_utf16(10) == 2
+    assert b.offset_to_utf16(10) == 2
+}
+
+test "utf16 range roundtrip" {
+    let b = Buffer.new("a😀b")
+    let r = b.range_to_utf16(range(1, 5))
+    assert r == range(1, 3)
+    assert b.range_from_utf16(r) == range(1, 5)
+}
+
+// ---- IME ----
+
+test "replace and mark marks inserted text" {
+    let b = buf("a|")
+    b.replace_and_mark(.None, "か", .None)
+    assert b.text() == "aか"
+    assert b.marked_range() == .Some(range(1, 4))
+    assert b.cursor() == 4
+}
+
+test "replace and mark replaces previous marked text" {
+    let b = buf("|")
+    b.replace_and_mark(.None, "k", .None)
+    b.replace_and_mark(.None, "か", .None)
+    assert b.text() == "か"
+    assert b.marked_range() == .Some(range(0, 3))
+}
+
+test "replace and mark selected range is relative" {
+    let b = buf("x|")
+    b.replace_and_mark(.None, "abc", .Some(range(1, 2)))
+    assert b.selection() == range(2, 3)
+}
+
+test "committing marked text unmarks and is one undo step" {
+    let b = buf("x|")
+    b.replace_and_mark(.None, "n", .None)
+    b.replace_and_mark(.None, "に", .None)
+    b.insert("日")
+    assert b.text() == "x日"
+    assert b.marked_range() == .None
+    b.undo()
+    assert show(b) == "x|"
+}
+
+test "dead key composition commits accented char" {
+    let b = buf("caf|")
+    b.replace_and_mark(.None, "´", .None)
+    b.replace_range(b.marked_range() ?? range(0, 0), "é")
+    assert show(b) == "café|"
+    assert b.marked_range() == .None
+}
+
+test "empty mark clears marked text" {
+    let b = buf("a|")
+    b.replace_and_mark(.None, "k", .None)
+    b.replace_and_mark(.None, "", .None)
+    assert show(b) == "a|"
+    assert b.marked_range() == .None
+}
+
+test "unmark keeps text" {
+    let b = buf("|")
+    b.replace_and_mark(.None, "ab", .None)
+    b.unmark()
+    assert b.text() == "ab"
+    assert b.marked_range() == .None
+}

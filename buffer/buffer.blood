@@ -1,0 +1,1335 @@
+/// Pure text model for the editor: a `str` plus a selection (byte offsets on char
+/// boundaries), markdown editing commands, UTF-16 mapping for the platform input
+/// handler, and grouped undo/redo. No UI types here.
+///
+/// Lines are `\n`-separated; line `i` is `line_range(i)` (excluding the `\n`).
+namespace buffer
+
+/// Where a dragged list item lands (see [[Buffer.resolve_drop]]). Indents are in
+/// leading bytes (spaces).
+@derive(Copy, Eq, Show)
+pub enum ItemDrop {
+    /// As the first child of list item `under`, at `indent`.
+    Nest { under: u64, indent: u64 }
+    /// Before line `before` (the line count appends), at `indent`.
+    Sibling { before: u64, indent: u64 }
+}
+
+/// The line the moved item lands before.
+pub fn ItemDrop.before(d: ItemDrop) -> u64 {
+    match d {
+        .Nest { under, .. } => under + 1
+        .Sibling { before, .. } => before
+    }
+}
+
+pub fn ItemDrop.indent(d: ItemDrop) -> u64 {
+    match d {
+        .Nest { indent, .. } => indent
+        .Sibling { indent, .. } => indent
+    }
+}
+
+/// Block-level formatting commands (⌥⌘1-3, ⇧⌘7/8/9, quote).
+@derive(Copy, Eq, Show)
+pub enum BlockCommand {
+    /// Toggle heading level n (1-3); applying the same level again removes it.
+    Heading(u8)
+    Bullet
+    Ordered
+    Task
+    Quote
+}
+
+/// Inline formatting commands (⌘B, ⌘I, ⌘E, ⇧⌘X).
+@derive(Copy, Eq, Show)
+pub enum InlineCommand { Bold, Italic, Code, Strike }
+
+pub fn InlineCommand.marker(c: InlineCommand) -> str {
+    match c {
+        .Bold => "**"
+        .Italic => "*"
+        .Code => "`"
+        .Strike => "~~"
+    }
+}
+
+/// How an edit may coalesce with the previous one in the same undo group.
+@derive(Copy, Eq, Show)
+pub enum EditKind {
+    /// A single typed character.
+    Insert
+    /// Backspace over one grapheme.
+    DeleteBackward
+    /// Forward delete of one grapheme.
+    DeleteForward
+    /// IME composition (marked text updates and their commit).
+    Compose
+    /// Anything else: always its own group.
+    Other
+}
+
+/// The whole extent one operation changed: `removed` bytes of the old text at `at`
+/// became `inserted` bytes of the new one.
+@derive(Copy, Eq, Show)
+pub struct Edit {
+    pub at: u64
+    pub removed: u64
+    pub inserted: u64
+}
+
+/// Selection anchor and head; `head` is the caret.
+@derive(Copy, Eq, Show)
+pub struct Caret {
+    pub anchor: u64
+    pub head: u64
+}
+
+/// One recorded replacement, for undo.
+pub struct Change {
+    pub start: u64
+    pub deleted: str
+    pub inserted: str
+}
+
+pub struct UndoGroup {
+    pub changes: Vec<Change>
+    /// The selection before the first change and after the last.
+    pub before: Caret
+    pub after: Caret
+}
+
+/// The group that may still absorb the next edit.
+@derive(Copy)
+pub struct OpenGroup {
+    pub kind: EditKind
+    /// Where a coalescing edit must happen: end of the last insert, start of
+    /// the last backward delete, or the position of the last forward delete.
+    pub position: u64
+    /// The last inserted character was whitespace.
+    pub last_was_space: bool
+}
+
+/// A replacement not yet applied.
+pub struct Splice {
+    pub range: markdown.Range
+    pub text: str
+}
+
+pub struct Buffer {
+    priv text: str
+    priv sel: Caret
+    priv version: u64 = 0
+    /// Byte offset of the start of every line (always starts with 0).
+    priv line_starts: Vec<u64>
+    priv marked: Option<markdown.Range> = .None
+    priv undo_stack: Vec<UndoGroup> = []
+    priv redo_stack: Vec<UndoGroup> = []
+    priv open_group: Option<OpenGroup> = .None
+    /// Inside a compound command (`Some`), every edit joins one group; the flag
+    /// says whether that group has started.
+    priv transaction: Option<bool> = .None
+    /// Image paths the view draws as pictures (see [[Buffer.block_line]]).
+    priv shown_images: Set<str>
+    /// What the current or last operation changed so far.
+    priv op: Option<Edit> = .None
+}
+
+pub fn Buffer.new(text: view str) -> Buffer {
+    let b = Buffer {
+        text: text.to_owned()
+        sel: Caret { anchor: 0, head: 0 }
+        line_starts: []
+        shown_images: Set.new()
+    }
+    b.reindex_lines()
+    b
+}
+
+impl std.Default for Buffer {
+    fn default() -> Buffer { Buffer.new("") }
+}
+
+pub fn Buffer.text(b: Buffer) -> view str { b.text[..] }
+pub fn Buffer.is_empty(b: Buffer) -> bool { b.text.is_empty() }
+pub fn Buffer.len(b: Buffer) -> u64 { b.text.len() }
+
+/// Replaces everything, clears undo history, caret at the end.
+pub fn Buffer.set_text(mut b: Buffer, text: view str) {
+    b.op = .Some(Edit { at: 0, removed: b.text.len(), inserted: text.len() })
+    b.text = text.to_owned()
+    b.reindex_lines()
+    b.sel = Caret { anchor: text.len(), head: text.len() }
+    b.marked = .None
+    b.undo_stack.clear()
+    b.redo_stack.clear()
+    b.open_group = .None
+    b.version += 1
+}
+
+/// Increments on every text change (for re-parse/re-evaluate caching).
+pub fn Buffer.version(b: Buffer) -> u64 { b.version }
+
+/// The extent the last mutating operation changed (undo and redo included);
+/// empty, at the caret, when it changed nothing.
+pub fn Buffer.last_edit(b: Buffer) -> Edit {
+    b.op ?? Edit { at: b.sel.head, removed: 0, inserted: 0 }
+}
+
+// ---- selection -------------------------------------------------------
+
+/// Ordered selection range (empty when there is only a caret).
+pub fn Buffer.selection(b: Buffer) -> markdown.Range {
+    range(min(b.sel.anchor, b.sel.head), max(b.sel.anchor, b.sel.head))
+}
+pub fn Buffer.cursor(b: Buffer) -> u64 { b.sel.head }
+pub fn Buffer.anchor(b: Buffer) -> u64 { b.sel.anchor }
+pub fn Buffer.has_selection(b: Buffer) -> bool { b.sel.anchor != b.sel.head }
+pub fn Buffer.selected_text(b: Buffer) -> view str {
+    let r = b.selection()
+    b.text[r.start..r.end]
+}
+
+/// Clamps to the text and snaps to char boundaries (and out of image lines, to
+/// their nearer edge).
+pub fn Buffer.set_selection(mut b: Buffer, anchor: u64, head: u64) {
+    b.sel = Caret { anchor: b.snap_block(b.snap(anchor)), head: b.snap_block(b.snap(head)) }
+    b.open_group = .None
+}
+
+/// Moves the caret; `extend` keeps the anchor (shift-selection). An offset inside
+/// an image line goes to its nearer edge.
+pub fn Buffer.move_to(mut b: Buffer, offset: u64, extend: bool) {
+    let at = b.snap_block(b.snap(offset))
+    b.sel.head = at
+    if !extend { b.sel.anchor = at }
+    b.open_group = .None
+}
+pub fn Buffer.select_all(mut b: Buffer) {
+    let end = b.text.len()
+    b.set_selection(0, end)
+}
+
+/// Word (or whitespace/punctuation run) around `offset`, for double-click.
+pub fn Buffer.word_range_at(b: Buffer, offset: u64) -> markdown.Range {
+    let at = b.snap(offset)
+    let s = b.text()
+    let class: CharClass = .Newline
+    if at < s.len() { class = class_at(s, at) }
+    if class is .Newline && at > 0 { class = class_at(s, s.char_start_before(at)) }
+    if class is .Newline { return range(at, at) }
+    let start = at
+    while start > 0 {
+        let p = s.char_start_before(start)
+        if class_at(s, p) != class { break }
+        start = p
+    }
+    let end = at
+    while end < s.len() {
+        let d = s.decode_char(end)
+        if char_class(d.c) != class { break }
+        end += d.len
+    }
+    range(start, end)
+}
+
+/// The range formatting commands act on: the selection, or the word at the caret.
+priv fn Buffer.target_range(b: Buffer) -> markdown.Range {
+    let selection = b.selection()
+    if b.has_selection() { return selection }
+    let word = b.word_range_at(b.sel.head)
+    if word.start < word.end && class_at(b.text, word.start) is .Word { word } else { selection }
+}
+
+// ---- motions (vertical motion needs layout and lives in the view) ----
+
+pub fn Buffer.move_left(mut b: Buffer, extend: bool) {
+    if !extend && b.has_selection() {
+        let at = b.selection().start
+        b.move_to(at, false)
+    } else {
+        let at = b.prev_stop(b.sel.head)
+        b.move_to(at, extend)
+    }
+}
+pub fn Buffer.move_right(mut b: Buffer, extend: bool) {
+    if !extend && b.has_selection() {
+        let at = b.selection().end
+        b.move_to(at, false)
+    } else {
+        let at = b.next_stop(b.sel.head)
+        b.move_to(at, extend)
+    }
+}
+
+/// ⌥←: macOS word motion. An image line is one word.
+pub fn Buffer.move_word_left(mut b: Buffer, extend: bool) {
+    let head = b.sel.head
+    let target = b.word_left(head)
+    if b.block_line(head) is .Some(line) && head > b.line_range(line).start {
+        target = b.line_range(line).start
+    }
+    // Into an image line from below: stop at its right edge.
+    if b.block_line(target) is .Some(line) && target > b.line_range(line).start {
+        target = b.line_range(line).end
+    }
+    b.move_to(target, extend)
+}
+
+/// ⌥→
+pub fn Buffer.move_word_right(mut b: Buffer, extend: bool) {
+    let head = b.sel.head
+    let target = b.word_right(head)
+    if b.block_line(head) is .Some(line) && head < b.line_range(line).end {
+        target = b.line_range(line).end
+    }
+    // Into an image line from above: stop at its left edge.
+    if b.block_line(target) is .Some(line) && target < b.line_range(line).end {
+        target = b.line_range(line).start
+    }
+    b.move_to(target, extend)
+}
+
+/// The image line holding `offset`. An image line (only `![](path)`, with a path the
+/// view draws, see [[Buffer.set_shown_images]]) shows its picture and never its
+/// source: the caret sits at its start (left of the picture) or its end (right of
+/// it), moves over it as one unit, and typing or deleting there acts on the whole
+/// line. A reference whose file is missing is ordinary text, so its path can be fixed.
+pub fn Buffer.block_line(b: Buffer, offset: u64) -> Option<u64> {
+    if b.shown_images.is_empty() { return .None }
+    let line = b.line_of(offset)
+    let text = b.line_text(line)
+    let .Some(path) = markdown.image_ref(text) else { return .None }
+    if b.shown_images.contains_str(text[path.start..path.end]) { .Some(line) } else { .None }
+}
+
+/// The image paths (as written in the note) the view draws as pictures.
+pub fn Buffer.set_shown_images(mut b: Buffer, move paths: Set<str>) { b.shown_images = move paths }
+
+/// `offset`, or the nearer edge of the image line it is inside.
+priv fn Buffer.snap_block(b: Buffer, offset: u64) -> u64 {
+    let .Some(line) = b.block_line(offset) else { return offset }
+    let r = b.line_range(line)
+    if offset - r.start <= r.end - offset { r.start } else { r.end }
+}
+
+/// Where ← goes from `offset`: an image line is a single step.
+priv fn Buffer.prev_stop(b: Buffer, offset: u64) -> u64 {
+    if b.block_line(offset) is .Some(line) && offset > b.line_range(line).start {
+        return b.line_range(line).start
+    }
+    b.prev_grapheme(offset)
+}
+
+/// Where → goes from `offset`: an image line is a single step.
+priv fn Buffer.next_stop(b: Buffer, offset: u64) -> u64 {
+    if b.block_line(offset) is .Some(line) && offset < b.line_range(line).end {
+        return b.line_range(line).end
+    }
+    b.next_grapheme(offset)
+}
+
+/// Line `line` with one of its newlines: the one before it when `before` (or when it
+/// is the last line), else the one after it.
+priv fn Buffer.whole_line(b: Buffer, line: u64, before: bool) -> markdown.Range {
+    let r = b.line_range(line)
+    let last = line + 1 == b.line_count()
+    if line > 0 && (before || last) {
+        range(r.start - 1, r.end)
+    } else if !last {
+        range(r.start, r.end + 1)
+    } else {
+        r
+    }
+}
+
+/// What ⌫ deletes at the caret when an image line is involved: the whole image line
+/// from either of its edges, or from the start of the non-empty line below it.
+/// `None`: an ordinary backspace.
+priv fn Buffer.block_backspace(b: Buffer) -> Option<markdown.Range> {
+    let head = b.sel.head
+    let line = b.line_of(head)
+    let r = b.line_range(line)
+    if b.block_line(head) is .Some(_) {
+        if head > r.start { return .Some(b.whole_line(line, true)) }
+        // Left of the picture: an empty line above just goes away.
+        if line == 0 || b.line_text(line - 1).is_empty() { return .None }
+        return .Some(b.whole_line(line, true))
+    }
+    let below_image = line > 0 && head == r.start && b.block_line(r.start - 1).is_some()
+    if below_image && r.start < r.end { .Some(b.whole_line(line - 1, false)) } else { .None }
+}
+
+/// What ⌦ deletes at the caret when an image line is involved (the mirror of
+/// [[Buffer.block_backspace]]).
+priv fn Buffer.block_delete_forward(b: Buffer) -> Option<markdown.Range> {
+    let head = b.sel.head
+    let line = b.line_of(head)
+    let r = b.line_range(line)
+    let has_next = line + 1 < b.line_count()
+    if b.block_line(head) is .Some(_) {
+        if head < r.end { return .Some(b.whole_line(line, false)) }
+        // Right of the picture: an empty line below just goes away.
+        if !has_next || b.line_text(line + 1).is_empty() { return .None }
+        return .Some(b.whole_line(line, true))
+    }
+    let above_image = has_next && head == r.end && b.block_line(r.end + 1).is_some()
+    if above_image && r.start < r.end { .Some(b.whole_line(line + 1, true)) } else { .None }
+}
+
+/// With the caret on an image line, opens an empty line beside it (before it from its
+/// left edge, after it from its right edge) and moves the caret there, so typing never
+/// edits the image's source.
+priv fn Buffer.leave_block(mut b: Buffer) -> bool {
+    if b.has_selection() || b.marked.is_some() { return false }
+    let at = b.sel.head
+    let .Some(line) = b.block_line(at) else { return false }
+    let caret = if at == b.line_range(line).start { at } else { at + 1 }
+    b.edit(range(at, at), "\n", .Other, .Some(Caret { anchor: caret, head: caret }))
+    true
+}
+
+/// ⌘← / ⌘→ (logical line; the view handles visual soft-wrapped rows).
+pub fn Buffer.move_line_start(mut b: Buffer, extend: bool) {
+    let at = b.line_range(b.line_of(b.sel.head)).start
+    b.move_to(at, extend)
+}
+pub fn Buffer.move_line_end(mut b: Buffer, extend: bool) {
+    let at = b.line_range(b.line_of(b.sel.head)).end
+    b.move_to(at, extend)
+}
+pub fn Buffer.move_doc_start(mut b: Buffer, extend: bool) { b.move_to(0, extend) }
+pub fn Buffer.move_doc_end(mut b: Buffer, extend: bool) {
+    let end = b.text.len()
+    b.move_to(end, extend)
+}
+
+/// Start of the grapheme before `offset` (0 at the start).
+pub fn Buffer.prev_grapheme(b: Buffer, offset: u64) -> u64 {
+    let at = b.snap(offset)
+    if at == 0 { 0 } else { std.text.prev_grapheme(b.text, at) }
+}
+
+/// End of the grapheme after `offset` (the text length at the end).
+pub fn Buffer.next_grapheme(b: Buffer, offset: u64) -> u64 {
+    let at = b.snap(offset)
+    if at >= b.text.len() { return b.text.len() }
+    // From the line start, so an offset inside a cluster still finds that cluster's end.
+    let end = b.line_range(b.line_of(at)).start
+    while end <= at { end = std.text.next_grapheme(b.text, end) }
+    end
+}
+
+// ---- edits (all recorded for undo) ------------------------------------
+
+/// Replaces `r` with `text`, caret after the inserted text.
+pub fn Buffer.replace_range(mut b: Buffer, r: markdown.Range, text: view str) {
+    b.begin_op()
+    let at = b.snap_range(r)
+    let kind: EditKind = if b.marked.is_some() {
+        .Compose
+    } else if at.start == at.end && is_single_typed_char(text) {
+        .Insert
+    } else {
+        .Other
+    }
+    b.edit(at, text, kind, .None)
+    if kind is .Compose {
+        // The composition is committed: the next keystroke starts afresh.
+        b.marked = .None
+        b.open_group = .None
+    }
+}
+
+/// Typing / paste: replaces the selection. On an image line the text goes on a new
+/// line beside it (one undo step).
+pub fn Buffer.insert(mut b: Buffer, text: view str) {
+    b.begin_op()
+    if b.marked is .None && !b.has_selection() && b.block_line(b.sel.head).is_some() {
+        b.begin_group()
+        let _ = b.leave_block()
+        let at = b.selection()
+        b.replace_range(at, text)
+        b.end_group()
+        return
+    }
+    let at = b.marked ?? b.selection()
+    b.replace_range(at, text)
+}
+
+/// Enter: continues lists/tasks/quotes (`markdown.continuation`), ends an empty list
+/// item, otherwise a plain newline.
+pub fn Buffer.newline(mut b: Buffer) {
+    b.begin_op()
+    b.begin_group()
+    if b.has_selection() {
+        let selection = b.selection()
+        b.edit(selection, "", .Other, .None)
+    }
+    let cursor = b.sel.head
+    let caret = range(cursor, cursor)
+    let r = b.line_range(b.line_of(cursor))
+    if cursor == r.start {
+        b.edit(caret, "\n", .Other, .None)
+    } else {
+        match markdown.continuation(b.text[r.start..r.end].clone()) {
+            .Continue(prefix) => b.edit(caret, "\n${prefix}", .Other, .None)
+            .EndList => b.edit(r, "", .Other, .None)
+            .None => b.edit(caret, "\n", .Other, .None)
+        }
+    }
+    b.end_group()
+}
+
+/// Deletes the selection, if there is one.
+priv fn Buffer.delete_selection(mut b: Buffer) -> bool {
+    if !b.has_selection() { return false }
+    let selection = b.selection()
+    b.edit(selection, "", .Other, .None)
+    true
+}
+
+pub fn Buffer.backspace(mut b: Buffer) {
+    b.begin_op()
+    if b.delete_selection() { return }
+    let head = b.sel.head
+    if b.block_backspace() is .Some(r) {
+        b.edit(r, "", .Other, .None)
+    } else if head > 0 {
+        let start = b.prev_grapheme(head)
+        b.edit(range(start, head), "", .DeleteBackward, .None)
+    }
+}
+
+pub fn Buffer.delete_forward(mut b: Buffer) {
+    b.begin_op()
+    if b.delete_selection() { return }
+    let head = b.sel.head
+    if b.block_delete_forward() is .Some(r) {
+        b.edit(r, "", .Other, .None)
+    } else if head < b.text.len() {
+        let end = b.next_grapheme(head)
+        b.edit(range(head, end), "", .DeleteForward, .None)
+    }
+}
+
+/// ⌥⌫ (an image line is one word)
+pub fn Buffer.delete_word_backward(mut b: Buffer) {
+    b.begin_op()
+    if b.delete_selection() { return }
+    if b.block_backspace().is_some() { return b.backspace() }
+    let head = b.sel.head
+    let start = b.word_left(head)
+    b.edit(range(start, head), "", .Other, .None)
+}
+
+/// ⌘⌫
+pub fn Buffer.delete_to_line_start(mut b: Buffer) {
+    b.begin_op()
+    if b.delete_selection() { return }
+    if b.block_backspace().is_some() { return b.backspace() }
+    let head = b.sel.head
+    let start = b.line_range(b.line_of(head)).start
+    // At the start of a line ⌘⌫ joins it with the previous line.
+    if start == head { start = b.prev_grapheme(head) }
+    b.edit(range(start, head), "", .Other, .None)
+}
+
+/// Tab: indents the selected list lines by 2 spaces; elsewhere inserts 4 spaces.
+pub fn Buffer.indent(mut b: Buffer) {
+    b.begin_op()
+    let lines = b.selected_lines()
+    let items: Vec<Splice> = []
+    let others: Vec<Splice> = []
+    for l in lines.start..lines.end {
+        let at = b.line_range(l).start
+        let text = b.line_text(l)
+        if parse_prefix(text).kind.is_list() {
+            items.push(Splice { range: range(at, at), text: "  " })
+        } else if !is_blank(text) {
+            others.push(Splice { range: range(at, at), text: "    " })
+        }
+    }
+    if !items.is_empty() {
+        b.apply_edits(items)
+    } else if span_len(lines) == 1 {
+        // On an image line, spaces would go into the image's source.
+        if b.block_line(b.sel.head).is_some() { return }
+        let selection = b.selection()
+        b.edit(selection, "    ", .Other, .None)
+    } else {
+        b.apply_edits(others)
+    }
+}
+
+/// ⇧Tab: removes up to 2 leading spaces from the selected lines.
+pub fn Buffer.outdent(mut b: Buffer) {
+    b.begin_op()
+    let lines = b.selected_lines()
+    let edits: Vec<Splice> = []
+    for l in lines.start..lines.end {
+        let at = b.line_range(l).start
+        let text = b.line_text(l)
+        let n = if text.starts_with("\t") { 1 } else { min(text.skip_bytes(0, { c => c == ' ' }), 2) }
+        if n > 0 { edits.push(Splice { range: range(at, at + n), text: "" }) }
+    }
+    b.apply_edits(edits)
+}
+
+/// Wraps the selection (or the word at the caret) in the marker; unwraps when already
+/// wrapped.
+pub fn Buffer.toggle_inline(mut b: Buffer, command: InlineCommand) {
+    b.begin_op()
+    let marker = command.marker()
+    let m = marker.len()
+    let caret_only = !b.has_selection()
+    let reversed = b.sel.head < b.sel.anchor
+    let r = b.target_range()
+    if r.start == r.end {
+        let c = r.start
+        if b.wrapped_by(r, marker) {
+            // Caret between an empty pair: remove it.
+            b.apply_edits([Splice { range: range(c - m, c + m), text: "" }])
+        } else {
+            b.edit_group(r, "${marker}${marker}", Caret { anchor: c + m, head: c + m })
+        }
+        return
+    }
+    let caret_delta = b.sel.head.to_i64() - r.start.to_i64()
+    let now = r
+    if b.wrapped_by(r, marker) {
+        b.apply_edits([
+            Splice { range: range(r.start - m, r.start), text: "" },
+            Splice { range: range(r.end, r.end + m), text: "" },
+        ])
+        now = range(r.start - m, r.end - m)
+    } else if span_len(r) >= 2 * m && b.contains_wrapped(r, marker) {
+        b.apply_edits([
+            Splice { range: range(r.start, r.start + m), text: "" },
+            Splice { range: range(r.end - m, r.end), text: "" },
+        ])
+        now = range(r.start, r.end - 2 * m)
+    } else {
+        b.apply_edits([
+            Splice { range: range(r.start, r.start), text: marker.clone() },
+            Splice { range: range(r.end, r.end), text: marker.clone() },
+        ])
+        now = range(r.start + m, r.end + m)
+    }
+    if caret_only {
+        let lo = now.start.to_i64()
+        let caret = std.num.clamp(lo + caret_delta, lo, now.end.to_i64()).to_u64()
+        b.set_selection(caret, caret)
+    } else if reversed {
+        b.set_selection(now.end, now.start)
+    } else {
+        b.set_selection(now.start, now.end)
+    }
+    b.stamp_after()
+}
+
+/// Applies/removes a block prefix on every selected line.
+pub fn Buffer.toggle_block(mut b: Buffer, command: BlockCommand) {
+    b.begin_op()
+    let all = b.selected_lines()
+    let lines: Vec<u64> = []
+    let prefixes: Vec<Prefix> = []
+    for l in all.start..all.end {
+        let text = b.line_text(l)
+        if span_len(all) == 1 || !is_blank(text) {
+            lines.push(l)
+            prefixes.push(parse_prefix(text))
+        }
+    }
+    if lines.is_empty() { return }
+    let target: PrefixKind = match command {
+        .Heading(n) => .Heading(if n < 1 { 1 } else if n > 6 { 6 } else { n })
+        .Bullet => .Bullet
+        .Ordered => .Ordered
+        .Task => .Task
+        .Quote => .Quote
+    }
+    let remove = true
+    for p in prefixes { if p.kind != target { remove = false } }
+    let number: u64 = 0
+    let edits: Vec<Splice> = []
+    for i in 0..lines.len() {
+        let prefix = prefixes[i]
+        let start = b.line_range(lines[i]).start + prefix.indent
+        // Quote nests around other markers; every other command replaces them.
+        let keep = if target is .Quote { !remove } else { prefix.kind is .Quote }
+        let replaced = range(start, if keep { start } else { start + prefix.len })
+        let marker = ""
+        if !remove {
+            if target is .Ordered { number += 1 }
+            marker = match target {
+                .Heading(n) => "${std.text.repeat("#", n.to_u64())} "
+                .Bullet => "- "
+                .Task => "- [ ] "
+                .Quote => "> "
+                .Ordered => "${number}. "
+                .None => ""
+            }
+        }
+        if b.text[replaced.start..replaced.end] != marker {
+            edits.push(Splice { range: replaced, text: move marker })
+        }
+    }
+    b.apply_edits(edits)
+}
+
+/// `- [ ]` <-> `- [x]` on `line`; returns false when the line is not a task.
+pub fn Buffer.toggle_task(mut b: Buffer, line: u64) -> bool {
+    b.begin_op()
+    if line >= b.line_count() { return false }
+    let .Some(new) = markdown.toggle_task(b.line_text(line)) else { return false }
+    b.rewrite_line(line, new)
+    true
+}
+
+/// Stores `width` (points) on the image line `line` as `{width=N}`, keeping the
+/// selection; false when `line` is not an image line or already has that width.
+pub fn Buffer.set_image_width(mut b: Buffer, line: u64, width: u32) -> bool {
+    b.begin_op()
+    if line >= b.line_count() { return false }
+    let .Some(new) = markdown.set_image_width(b.line_text(line), width) else { return false }
+    if b.line_text(line) == new { return false }
+    b.rewrite_line(line, new)
+    true
+}
+
+/// Turns `line` into `new` by replacing only the bytes that differ.
+priv fn Buffer.rewrite_line(mut b: Buffer, line: u64, new: view str) {
+    let r = b.line_range(line)
+    let old: view str = b.text[r.start..r.end]
+    let prefix = common_prefix(old, new)
+    let suffix = common_suffix(old[prefix..], new[prefix..])
+    let changed: view str = new[prefix..new.len() - suffix]
+    b.apply_edits([Splice { range: range(r.start + prefix, r.end - suffix), text: changed.to_owned() }])
+}
+
+/// ⌘L: wraps the selection (or the word at the caret) as `[text]()` with the caret in
+/// the url. A selected url becomes `[](url)` with the caret in the label.
+pub fn Buffer.insert_link(mut b: Buffer) {
+    b.begin_op()
+    let r = b.target_range()
+    let label: str = b.text[r.start..r.end]
+    let is_url = (label.starts_with("https://") || label.starts_with("http://")) && !has_space(label)
+    if is_url {
+        b.edit_group(r, "[](${label})", Caret { anchor: r.start + 1, head: r.start + 1 })
+    } else {
+        let caret = r.start + label.len() + 3
+        b.edit_group(r, "[${label}]()", Caret { anchor: caret, head: caret })
+    }
+}
+
+priv fn Buffer.is_fence(b: Buffer, line: u64) -> bool { trimmed(b.line_text(line)).starts_with("```") }
+
+/// ⌥⌘C: wraps the selected lines in a ``` fence, or removes the fence lines right
+/// around them. On an empty line it opens an empty block with the caret inside.
+pub fn Buffer.toggle_code_block(mut b: Buffer) {
+    b.begin_op()
+    let lines = b.selected_lines()
+    let first = lines.start
+    let last = lines.end - 1
+    if first > 0 && last + 1 < b.line_count() && b.is_fence(first - 1) && trimmed(b.line_text(last + 1)) == "```" {
+        // Line `first - 1` opens a block only after an even number of fences;
+        // otherwise it closes one and the line after `last` opens the next.
+        let above: u64 = 0
+        for l in 0..first - 1 { if b.is_fence(l) { above += 1 } }
+        if above % 2 == 0 {
+            let close = b.line_range(last + 1)
+            let open_start = b.line_range(first - 1).start
+            let first_start = b.line_range(first).start
+            b.apply_edits([
+                Splice { range: range(open_start, first_start), text: "" },
+                Splice { range: range(close.start - 1, close.end), text: "" },
+            ])
+            return
+        }
+    }
+    let start = b.line_range(first).start
+    let end = b.line_range(last).end
+    if first == last && is_blank(b.text[start..end]) {
+        b.edit_group(range(start, end), "```\n\n```", Caret { anchor: start + 4, head: start + 4 })
+        return
+    }
+    let anchor = fenced_offset(b.sel.anchor, start, end)
+    let head = fenced_offset(b.sel.head, start, end)
+    b.apply_edits([
+        Splice { range: range(start, start), text: "```\n" },
+        Splice { range: range(end, end), text: "\n```" },
+    ])
+    b.set_selection(anchor, head)
+    b.stamp_after()
+}
+
+/// Where `offset` goes when `start..end` gets fences: an offset at `start` moves inside
+/// the block, one at `end` stays before the closing fence, later ones move past both.
+priv fn fenced_offset(offset: u64, start: u64, end: u64) -> u64 {
+    if offset > end { offset + 8 } else if offset >= start { offset + 4 } else { offset }
+}
+
+/// Heading menu "Body": removes heading markers from the selected lines.
+pub fn Buffer.clear_heading(mut b: Buffer) {
+    b.begin_op()
+    let lines = b.selected_lines()
+    let edits: Vec<Splice> = []
+    for l in lines.start..lines.end {
+        let prefix = parse_prefix(b.line_text(l))
+        let start = b.line_range(l).start + prefix.indent
+        if prefix.kind is .Heading(_) { edits.push(Splice { range: range(start, start + prefix.len), text: "" }) }
+    }
+    b.apply_edits(edits)
+}
+
+/// Puts `line` (e.g. an image reference) on a line of its own: it replaces the
+/// selection's line when that is empty, otherwise it goes after it. The caret moves to
+/// the start of the next line (created when needed), so the new line renders as a block
+/// right away. One undo step.
+pub fn Buffer.insert_line(mut b: Buffer, line: view str) {
+    b.begin_op()
+    b.begin_group()
+    let _ = b.delete_selection()
+    let r = b.line_range(b.line_of(b.sel.head))
+    let at = r.start
+    if is_blank(b.text[r.start..r.end]) {
+        b.edit(r, line, .Other, .None)
+    } else {
+        b.edit(range(r.end, r.end), "\n${line}", .Other, .None)
+        at = r.end + 1
+    }
+    let end = at + line.len()
+    if end == b.text.len() { b.edit(range(end, end), "\n", .Other, .None) }
+    b.set_selection(end + 1, end + 1)
+    if !b.undo_stack.is_empty() {
+        b.undo_stack[b.undo_stack.len() - 1].after = Caret { anchor: end + 1, head: end + 1 }
+    }
+    b.end_group()
+}
+
+/// Lines of the list item at `line` with its nested children: the following non-blank
+/// lines indented deeper than it. `None` when `line` is not a list item.
+pub fn Buffer.list_block(b: Buffer, line: u64) -> Option<markdown.Range> {
+    let item = parse_prefix(b.line_text(line))
+    if !item.kind.is_list() || line >= b.line_count() { return .None }
+    let end = line + 1
+    while end < b.line_count() {
+        let text = b.line_text(end)
+        if is_blank(text) || parse_prefix(text).indent <= item.indent { break }
+        end += 1
+    }
+    .Some(range(line, end))
+}
+
+/// One past the last non-blank line: trailing blank lines stay at the end of the note
+/// when items move.
+priv fn Buffer.content_end(b: Buffer) -> u64 {
+    let end = b.line_count()
+    while end > 0 && is_blank(b.line_text(end - 1)) { end -= 1 }
+    end
+}
+
+/// Where the list item `dragged` (with its children) lands for a pointer over line
+/// `target` (`line_count()` or more: below the text), at `y_fraction` (0 = top, 1 =
+/// bottom) of that line's height.
+///
+/// On a list item, the middle third nests the dragged item as its first child; so does
+/// the bottom two thirds when `x_past_text` (the pointer is right of the item's text
+/// start). The top third places it as a sibling before the item, the bottom third as a
+/// sibling after it (as its first child's sibling when it has children, which is where
+/// that gap is). Elsewhere it lands before or after the line at the top level. `None`
+/// when `dragged` is not a list item, the pointer is over its own subtree, the target
+/// line or the landing spot is inside one of the fenced `code_blocks` (code that looks
+/// like a list is not one), or the drop changes nothing.
+pub fn Buffer.resolve_drop(b: Buffer, dragged: u64, target: u64, y_fraction: f32, x_past_text: bool, code_blocks: [markdown.CodeBlock]) -> Option<ItemDrop> {
+    let line_count = b.line_count()
+    for code in code_blocks {
+        let lines = code.lines(line_count)
+        if span_has(lines, dragged) || (target < line_count && span_has(lines, target)) { return .None }
+    }
+    let .Some(block) = b.list_block(dragged) else { return .None }
+    let content_end = b.content_end()
+    let drop: ItemDrop = .Sibling { before: content_end, indent: 0 }
+    if target < content_end {
+        if span_has(block, target) { return .None }
+        if b.list_block(target) is .Some(item) {
+            let indent = parse_prefix(b.line_text(target)).indent
+            let child = if span_len(item) > 1 { Option.Some(parse_prefix(b.line_text(target + 1)).indent) } else { Option<u64>.None }
+            let third: f32 = 1.0 / 3.0
+            if y_fraction < third {
+                drop = .Sibling { before: target, indent }
+            } else if y_fraction <= 2.0 * third || x_past_text {
+                drop = .Nest { under: target, indent: child ?? indent + 2 }
+            } else {
+                drop = .Sibling { before: target + 1, indent: child ?? indent }
+            }
+        } else {
+            drop = .Sibling { before: if y_fraction < 0.5 { target } else { target + 1 }, indent: 0 }
+        }
+    }
+    // Landing between a block's fences puts the item in the code.
+    let before = drop.before()
+    for code in code_blocks {
+        if code.open < before && before <= (code.close ?? line_count) { return .None }
+    }
+    if b.drop_moves(block, drop) { .Some(drop) } else { .None }
+}
+
+/// Whether dropping `block` at `drop` changes the text: it lands outside its own
+/// subtree, or at its own place with a new indent.
+priv fn Buffer.drop_moves(b: Buffer, block: markdown.Range, drop: ItemDrop) -> bool {
+    if drop is .Nest { under, .. } && span_has(block, under) { return false }
+    let before = min(drop.before(), b.content_end())
+    if block.start < before && before < block.end { return false }
+    if before == block.start || before == block.end {
+        return parse_prefix(b.line_text(block.start)).indent != drop.indent()
+    }
+    true
+}
+
+/// Where a moved line starts in the new text, the leading bytes it lost and the indent
+/// bytes that replace them.
+@derive(Copy)
+struct MovedLine {
+    start: u64 = 0
+    cut: u64 = 0
+    added: u64 = 0
+}
+
+/// Drag to reorder: moves the list item at `line` with its children to `drop` (see
+/// [[Buffer.resolve_drop]]), re-indenting the moved lines so the item sits at the drop's
+/// indent and its children keep theirs relative to it. The caret keeps its place in the
+/// moved text. One undo step; false when nothing moves.
+pub fn Buffer.move_list_item(mut b: Buffer, line: u64, drop: ItemDrop) -> bool {
+    b.begin_op()
+    let .Some(block) = b.list_block(line) else { return false }
+    if !b.drop_moves(block, drop) { return false }
+    let to = min(drop.before(), b.content_end())
+    let first = min(to, block.start)
+    let last = max(to, block.end)
+    let order: Vec<u64> = []
+    if to > block.end { for l in block.end..to { order.push(l) } }
+    for l in block.start..block.end { order.push(l) }
+    if to < block.start { for l in to..block.start { order.push(l) } }
+
+    let base = parse_prefix(b.line_text(line)).indent
+    let indent = std.text.repeat(" ", drop.indent())
+    let whole = range(b.line_range(first).start, b.line_range(last - 1).end)
+    let new = std.text.with_capacity(span_len(whole) + span_len(block) * indent.len())
+    let moved: Vec<MovedLine> = [MovedLine {} for _ in first..last]
+    for l in order {
+        if !new.is_empty() || l != order[0] { new.push("\n") }
+        let text = b.line_text(l)
+        let at = MovedLine { start: whole.start + new.len() }
+        if span_has(block, l) {
+            at.cut = min(base, parse_prefix(text).indent)
+            at.added = indent.len()
+        }
+        moved[l - first] = at
+        new.push(indent[..at.added])
+        new.push(text[at.cut..])
+    }
+    let caret = Caret {
+        anchor: b.moved_offset(b.sel.anchor, whole, new.len(), first, moved)
+        head: b.moved_offset(b.sel.head, whole, new.len(), first, moved)
+    }
+    b.edit_group(whole, new, caret)
+    true
+}
+
+/// Where `offset` goes when the lines from `first`, which fill `r`, land as `moved` in
+/// `len` bytes.
+priv fn Buffer.moved_offset(b: Buffer, offset: u64, r: markdown.Range, len: u64, first: u64, moved: Vec<MovedLine>) -> u64 {
+    if offset < r.start { return offset }
+    if offset > r.end { return offset - span_len(r) + len }
+    let l = b.line_of(offset)
+    let at = moved[l - first]
+    let column = offset - b.line_range(l).start
+    if column >= at.cut { at.start + at.added + column - at.cut } else { at.start + min(column, at.added) }
+}
+
+// ---- undo -----------------------------------------------------------
+
+/// Ends the current undo group (the view calls this on pauses and clicks). Consecutive
+/// single-character inserts/deletes otherwise coalesce, breaking at whitespace after a
+/// word.
+pub fn Buffer.break_undo_group(mut b: Buffer) { b.open_group = .None }
+
+/// Restores text and selection; false when there is nothing to undo.
+pub fn Buffer.undo(mut b: Buffer) -> bool {
+    b.begin_op()
+    let .Some(group) = (try b.undo_stack.pop()).ok() else { return false }
+    for k in 0..group.changes.len() {
+        let i = group.changes.len() - 1 - k
+        let start = group.changes[i].start
+        b.splice(range(start, start + group.changes[i].inserted.len()), group.changes[i].deleted)
+    }
+    b.after_history_change(group.before)
+    b.redo_stack.push(move group)
+    true
+}
+
+pub fn Buffer.redo(mut b: Buffer) -> bool {
+    b.begin_op()
+    let .Some(group) = (try b.redo_stack.pop()).ok() else { return false }
+    for c in group.changes { b.splice(range(c.start, c.start + c.deleted.len()), c.inserted) }
+    b.after_history_change(group.after)
+    b.undo_stack.push(move group)
+    true
+}
+
+pub fn Buffer.can_undo(b: Buffer) -> bool { !b.undo_stack.is_empty() }
+pub fn Buffer.can_redo(b: Buffer) -> bool { !b.redo_stack.is_empty() }
+
+// ---- lines ------------------------------------------------------------
+
+pub fn Buffer.line_count(b: Buffer) -> u64 { b.line_starts.len() }
+
+/// Byte range of line `line` without its trailing `\n`.
+pub fn Buffer.line_range(b: Buffer, line: u64) -> markdown.Range {
+    let n = b.line_starts.len()
+    let end = b.text.len()
+    if line >= n { return range(end, end) }
+    range(b.line_starts[line], if line + 1 < n { b.line_starts[line + 1] - 1 } else { end })
+}
+
+pub fn Buffer.line_of(b: Buffer, offset: u64) -> u64 {
+    // The last start at or before `offset`; `lo` always is one.
+    let lo: u64 = 0
+    let hi = b.line_starts.len()
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if b.line_starts[mid] <= offset { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// Text of line `line` without its trailing `\n`.
+pub fn Buffer.line_text(b: Buffer, line: u64) -> view str {
+    let r = b.line_range(line)
+    b.text[r.start..r.end]
+}
+
+/// Line `line` including its trailing newline (for triple-click).
+pub fn Buffer.full_line_range(b: Buffer, line: u64) -> markdown.Range {
+    let r = b.line_range(line)
+    range(r.start, if r.end < b.text.len() { r.end + 1 } else { r.end })
+}
+
+/// Selects from the unit a drag started in (`origin`) to the unit under the pointer.
+pub fn Buffer.extend_by_unit(mut b: Buffer, origin: markdown.Range, current: markdown.Range) {
+    if current.start < origin.start {
+        b.set_selection(origin.end, current.start)
+    } else {
+        b.set_selection(origin.start, max(current.end, origin.end))
+    }
+}
+
+// ---- IME / platform input (UTF-16 code units) -------------------------
+
+pub fn Buffer.offset_to_utf16(b: Buffer, offset: u64) -> u64 {
+    let end = b.snap(offset)
+    let units: u64 = 0
+    let at: u64 = 0
+    while at < end {
+        let d = b.text.decode_char(at)
+        units += utf16_len(d.c)
+        at += d.len
+    }
+    units
+}
+
+pub fn Buffer.offset_from_utf16(b: Buffer, utf16: u64) -> u64 {
+    let units: u64 = 0
+    let at: u64 = 0
+    while at < b.text.len() {
+        let d = b.text.decode_char(at)
+        units += utf16_len(d.c)
+        if units > utf16 { return at }
+        at += d.len
+    }
+    at
+}
+
+pub fn Buffer.range_to_utf16(b: Buffer, r: markdown.Range) -> markdown.Range {
+    range(b.offset_to_utf16(r.start), b.offset_to_utf16(r.end))
+}
+pub fn Buffer.range_from_utf16(b: Buffer, r: markdown.Range) -> markdown.Range {
+    range(b.offset_from_utf16(r.start), b.offset_from_utf16(r.end))
+}
+
+/// IME composition range (byte offsets), if any.
+pub fn Buffer.marked_range(b: Buffer) -> Option<markdown.Range> { b.marked }
+
+/// Replaces `at` (or the marked range / selection) with `text` and marks it; `selected`
+/// is relative to `text` (byte offsets).
+pub fn Buffer.replace_and_mark(mut b: Buffer, at: Option<markdown.Range>, text: view str, selected: Option<markdown.Range>) {
+    b.begin_op()
+    // Beside an image the composition starts on a new line, in the same undo step as
+    // that line.
+    let opened = at is .None && b.leave_block()
+    let r = match at {
+        .Some(given) => b.snap_range(given)
+        .None => b.marked ?? b.selection()
+    }
+    let end = r.start + text.len()
+    let caret = match selected {
+        .Some(s) => Caret { anchor: r.start + text.floor_char_boundary(s.start), head: r.start + text.floor_char_boundary(s.end) }
+        .None => Caret { anchor: end, head: end }
+    }
+    if opened { b.transaction = .Some(true) }
+    b.edit(r, text, .Compose, .Some(caret))
+    b.transaction = .None
+    b.sel = caret
+    b.marked = if text.is_empty() { .None } else { .Some(range(r.start, end)) }
+}
+
+pub fn Buffer.unmark(mut b: Buffer) {
+    b.marked = .None
+    b.open_group = .None
+}
+
+/// The platform's "replace text in range" (UTF-16; `None` is the marked range or the
+/// selection). Typing at the caret goes through [[Buffer.insert]], which keeps it off an
+/// image's source.
+pub fn Buffer.replace_text(mut b: Buffer, at: Option<markdown.Range>, text: view str) {
+    let r = match at {
+        .Some(given) => b.range_from_utf16(given)
+        .None => b.marked ?? b.selection()
+    }
+    if b.marked is .None && r == b.selection() { b.insert(text) } else { b.replace_range(r, text) }
+}
+
+/// [[Buffer.replace_and_mark]] with UTF-16 ranges, as the platform sends them.
+pub fn Buffer.replace_and_mark_utf16(mut b: Buffer, at: Option<markdown.Range>, text: view str, selected: Option<markdown.Range>) {
+    let r: Option<markdown.Range> = match at {
+        .Some(given) => .Some(b.range_from_utf16(given))
+        .None => .None
+    }
+    let s: Option<markdown.Range> = match selected {
+        .Some(given) => .Some(range(utf16_to_byte(text, given.start), utf16_to_byte(text, given.end)))
+        .None => .None
+    }
+    b.replace_and_mark(r, text, s)
+}
+
+/// Esc: drops the composition's text; false when nothing is being composed.
+pub fn Buffer.cancel_composition(mut b: Buffer) -> bool {
+    let .Some(marked) = b.marked else { return false }
+    b.replace_range(marked, "")
+    b.unmark()
+    true
+}
+
+// ---- internals ------------------------------------------------------
+
+priv fn Buffer.reindex_lines(mut b: Buffer) {
+    b.line_starts.clear()
+    b.line_starts.push(0)
+    for i in 0..b.text.len() {
+        if b.text.byte(i) == '\n' { b.line_starts.push(i + 1) }
+    }
+}
+
+priv fn Buffer.snap(b: Buffer, offset: u64) -> u64 { b.text.floor_char_boundary(offset) }
+
+priv fn Buffer.snap_range(b: Buffer, r: markdown.Range) -> markdown.Range {
+    let start = b.snap(r.start)
+    range(start, max(b.snap(r.end), start))
+}
+
+/// Lines touched by the selection; a selection ending at column 0 of a following line
+/// does not include that line.
+priv fn Buffer.selected_lines(b: Buffer) -> markdown.Range {
+    let selection = b.selection()
+    let first = b.line_of(selection.start)
+    let last = b.line_of(selection.end)
+    if last > first && b.line_range(last).start == selection.end { last -= 1 }
+    range(first, last + 1)
+}
+
+priv fn Buffer.word_left(b: Buffer, offset: u64) -> u64 {
+    let s = b.text()
+    let at = offset
+    while at > 0 {
+        let p = s.char_start_before(at)
+        if class_at(s, p) is .Word { break }
+        at = p
+    }
+    while at > 0 {
+        let p = s.char_start_before(at)
+        if !(class_at(s, p) is .Word) { break }
+        at = p
+    }
+    at
+}
+
+priv fn Buffer.word_right(b: Buffer, offset: u64) -> u64 {
+    let s = b.text()
+    let at = offset
+    while at < s.len() && !(class_at(s, at) is .Word) { at += s.decode_char(at).len }
+    while at < s.len() && class_at(s, at) is .Word { at += s.decode_char(at).len }
+    at
+}
+
+/// `r` sits directly between two copies of `marker` (for `*`, not inside `**` unless it
+/// is `***`).
+priv fn Buffer.wrapped_by(b: Buffer, r: markdown.Range, marker: str) -> bool {
+    flanked(b.text[..r.start], b.text[r.end..], marker)
+}
+
+/// The text of `r` itself starts and ends with `marker`.
+priv fn Buffer.contains_wrapped(b: Buffer, r: markdown.Range, marker: str) -> bool {
+    let inner: view str = b.text[r.start..r.end]
+    if !inner.starts_with(marker) || !inner.ends_with(marker) { return false }
+    if marker != "*" { return true }
+    !(inner.starts_with("**") && inner.ends_with("**")) || (inner.starts_with("***") && inner.ends_with("***"))
+}
+
+/// `before` ends and `after` starts with `marker`; a `*` that is part of `**` does not
+/// count.
+priv fn flanked(before: str, after: str, marker: str) -> bool {
+    if !before.ends_with(marker) || !after.starts_with(marker) { return false }
+    if marker != "*" { return true }
+    !(before.ends_with("**") && after.starts_with("**")) || (before.ends_with("***") && after.starts_with("***"))
+}
+
+/// Starts collecting the extent [[Buffer.last_edit]] reports, unless this is a step of a
+/// larger operation.
+priv fn Buffer.begin_op(mut b: Buffer) {
+    if b.transaction is .None { b.op = .None }
+}
+
+/// Every edit until `end_group` joins a single undo group.
+priv fn Buffer.begin_group(mut b: Buffer) {
+    b.open_group = .None
+    b.transaction = .Some(false)
+}
+
+priv fn Buffer.end_group(mut b: Buffer) {
+    b.transaction = .None
+    b.open_group = .None
+}
+
+/// One edit as its own undo group, leaving the selection at `caret`.
+priv fn Buffer.edit_group(mut b: Buffer, r: markdown.Range, text: view str, caret: Caret) {
+    b.begin_group()
+    b.edit(r, text, .Other, .Some(caret))
+    b.end_group()
+}
+
+/// The last undo group ends with the current selection.
+priv fn Buffer.stamp_after(mut b: Buffer) {
+    if !b.undo_stack.is_empty() { b.undo_stack[b.undo_stack.len() - 1].after = b.sel }
+}
+
+/// Applies non-overlapping edits, sorted by start, as one undo group, mapping the
+/// selection through them.
+priv fn Buffer.apply_edits(mut b: Buffer, edits: Vec<Splice>) {
+    if edits.is_empty() { return }
+    let anchor = map_offset(b.sel.anchor, edits)
+    let head = map_offset(b.sel.head, edits)
+    b.begin_group()
+    for k in 0..edits.len() {
+        let i = edits.len() - 1 - k
+        b.edit(edits[i].range, edits[i].text, .Other, .None)
+    }
+    b.sel = Caret { anchor: b.snap_block(anchor), head: b.snap_block(head) }
+    b.stamp_after()
+    b.end_group()
+}
+
+priv fn Buffer.can_merge(b: Buffer, kind: EditKind, r: markdown.Range, text: str) -> bool {
+    let .Some(open) = b.open_group else { return false }
+    if b.undo_stack.is_empty() || open.kind != kind { return false }
+    match kind {
+        .Compose => true
+        .Insert => r.start == open.position && (!is_blank(text) || open.last_was_space)
+        .DeleteBackward => r.end == open.position
+        .DeleteForward => r.start == open.position
+        .Other => false
+    }
+}
+
+/// The single recorded mutation: replaces `r` with `text`, records undo, bumps the
+/// version and places the selection (caret after the insert by default).
+priv fn Buffer.edit(mut b: Buffer, r: markdown.Range, text: view str, kind: EditKind, caret: Option<Caret>) {
+    if r.start == r.end && text.is_empty() { return }
+    let before = b.sel
+    let change = Change { start: r.start, deleted: b.text[r.start..r.end].clone(), inserted: text.to_owned() }
+    let merge = b.transaction ?? b.can_merge(kind, r, text)
+    if b.transaction is .Some(_) { b.transaction = .Some(true) }
+
+    b.splice(r, text)
+    b.reindex_lines()
+    b.version += 1
+    b.redo_stack.clear()
+    b.marked = .None
+    let end = r.start + text.len()
+    b.sel = caret ?? Caret { anchor: end, head: end }
+
+    if merge && !b.undo_stack.is_empty() {
+        let top = b.undo_stack.len() - 1
+        b.undo_stack[top].changes.push(move change)
+        b.undo_stack[top].after = b.sel
+    } else {
+        let changes: Vec<Change> = []
+        changes.push(move change)
+        b.undo_stack.push(UndoGroup { changes: move changes, before, after: b.sel })
+    }
+    b.open_group = match kind {
+        .Other => .None
+        .Insert => .Some(OpenGroup { kind, position: end, last_was_space: is_blank(text) })
+        .DeleteBackward | .DeleteForward => .Some(OpenGroup { kind, position: r.start, last_was_space: false })
+        .Compose => .Some(OpenGroup { kind, position: end, last_was_space: false })
+    }
+}
+
+/// Replaces `r` in the text and adds it to the operation's extent.
+priv fn Buffer.splice(mut b: Buffer, r: markdown.Range, text: view str) {
+    let removed = r.end - r.start
+    let so_far = b.op ?? Edit { at: r.start, removed: 0, inserted: 0 }
+    // In the text before this splice, the operation has covered `at..covered`.
+    let covered = so_far.at + so_far.inserted
+    let at = min(so_far.at, r.start)
+    let end = max(covered, r.end)
+    b.op = .Some(Edit {
+        at
+        removed: (so_far.at - at) + so_far.removed + (end - covered)
+        inserted: end - at - removed + text.len()
+    })
+    if r.start == b.text.len() {
+        b.text.push(text)
+        return
+    }
+    let out = std.text.with_capacity(b.text.len() - removed + text.len())
+    out.push(b.text[..r.start])
+    out.push(text)
+    out.push(b.text[r.end..])
+    b.text = move out
+}
+
+priv fn Buffer.after_history_change(mut b: Buffer, sel: Caret) {
+    b.reindex_lines()
+    b.version += 1
+    b.marked = .None
+    b.open_group = .None
+    b.sel = Caret { anchor: b.snap_block(b.snap(sel.anchor)), head: b.snap_block(b.snap(sel.head)) }
+}
+
+/// Maps `offset` through sorted, non-overlapping edits. Insertions at the offset push it
+/// forward; an offset inside a replaced range is clamped into the replacement.
+pub fn map_offset(offset: u64, edits: Vec<Splice>) -> u64 {
+    let gained: u64 = 0
+    let lost: u64 = 0
+    for e in edits {
+        if offset < e.range.start { break }
+        if offset < e.range.end {
+            return e.range.start + gained - lost + min(offset - e.range.start, e.text.len())
+        }
+        gained += e.text.len()
+        lost += span_len(e.range)
+    }
+    offset + gained - lost
+}

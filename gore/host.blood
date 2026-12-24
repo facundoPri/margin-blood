@@ -1,0 +1,68 @@
+namespace gore
+
+/// `GoreParams` in native/gore.h and `Params` in native/gore.wgsl, which explains each field.
+@repr(C)
+@derive(Copy)
+pub struct Params {
+    film_w: f32 = 0.0
+    film_h: f32 = 0.0
+    target_w: f32 = 0.0
+    target_h: f32 = 0.0
+    dt: f32 = 0.0
+    time: f32 = 0.0
+    frame_dt: f32 = 0.0
+    scale: f32 = 1.0
+    gravity_x: f32 = 0.0
+    gravity_y: f32 = 60.0
+    slosh: f32 = 0.0
+    viscosity: f32 = 0.3
+    drying: f32 = 0.05
+    fading: f32 = 0.1
+    drain: f32 = 0.12
+    pool_max: f32 = 30.0
+    pointer_x: f32 = 0.0
+    pointer_y: f32 = 0.0
+    pointer_vx: f32 = 0.0
+    pointer_vy: f32 = 0.0
+    pointer_radius: f32 = 0.0
+    wipe_y: f32 = - 1.0
+    spare_a: f32 = 0.0
+    drops: f32 = 4096.0
+    opacity: f32 = 1.0
+    beat: f32 = 0.0
+    veins: f32 = 0.0
+    legibility: f32 = 1.0
+    light: f32 = 0.0
+    shock: f32 = 0.0
+    pool: f32 = 1.0
+    spare_b: f32 = 0.0
+}
+
+/// `GoreDrop` in native/gore.h. Positions are film cells, one per point; `z` is the height off the
+/// glass, and `state` is 0 dead, 1 flying, 2 landing.
+@repr(C)
+@derive(Copy)
+pub struct Drop {
+    x: f32
+    y: f32
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    z: f32 = 0.0
+    vz: f32 = 0.0
+    radius: f32
+    state: f32 = 1.0
+}
+
+/// One simulation per handle; 0 is no simulation, and every operation accepts it.
+pub extern service Host {
+    fn open(w: u32, h: u32, tw: u32, th: u32) -> u64 = "gore_open";
+    fn close(handle: u64) = "gore_close";
+    fn resize(handle: u64, w: u32, h: u32, tw: u32, th: u32) -> u64 = "gore_resize";
+    fn emit(handle: u64, drops: [gore.Drop]) = "gore_emit";
+    fn mask(handle: u64, mask: [u8]) -> u64 = "gore_mask";
+    fn clear(handle: u64) = "gore_clear";
+    fn frame(handle: u64, params: gore.Params, substeps: u32) -> u64 = "gore_frame";
+    fn texture(handle: u64) -> u64 = "gore_texture";
+    fn read(handle: u64, mut out: [u8]) -> u64 = "gore_read";
+    fn error(mut out: [u8]) -> u64 = "gore_error";
+}

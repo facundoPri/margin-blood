@@ -1,0 +1,5 @@
+/// `calc`: Margin's math engine. Pure: no UI, no I/O; the app passes rates in.
+Package {
+    name: "calc"
+    caps: []
+}

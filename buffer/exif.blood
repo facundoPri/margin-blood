@@ -1,0 +1,47 @@
+/// The one EXIF fact the editor needs: does a photo lie on its side?
+namespace buffer
+
+/// Whether a JPEG's EXIF orientation (5-8) turns it a quarter, so its header's width and
+/// height swap on screen. `header` is the file's start; anything that is not a JPEG with
+/// an orientation tag is `false`.
+pub fn exif_swaps_axes(header: [u8]) -> bool {
+    if exif_orientation(header) is .Some(o) { o >= 5 && o <= 8 } else { false }
+}
+
+priv fn exif_orientation(data: [u8]) -> Option<u64> {
+    if data.len() < 2 || data[0] != 0xFF || data[1] != 0xD8 { return .None }
+    let at: u64 = 2
+    while at + 4 <= data.len() {
+        let marker = data[at + 1]
+        if data[at] != 0xFF || marker == 0xDA || marker == 0xD9 { return .None }
+        let len = data[at + 2].to_u64() * 256 + data[at + 3].to_u64()
+        let end = at + 2 + len
+        if len < 2 || end > data.len() { return .None }
+        if marker == 0xE1 && data[at + 4..end].starts_with(b"Exif\0\0") { return tiff_orientation(data[at + 10..end]) }
+        at = end
+    }
+    .None
+}
+
+priv fn tiff_orientation(tiff: [u8]) -> Option<u64> {
+    if tiff.len() < 2 || tiff[0] != tiff[1] { return .None }
+    if tiff[0] != 'I' && tiff[0] != 'M' { return .None }
+    let little = tiff[0] == 'I'
+    let ifd = read_uint(tiff, 4, 4, little) ?? return .None
+    let entries = read_uint(tiff, ifd, 2, little) ?? return .None
+    for i in 0..entries {
+        let entry = ifd + 2 + i * 12
+        if read_uint(tiff, entry, 2, little) is .Some(tag) && tag == 0x0112 {
+            return read_uint(tiff, entry + 8, 2, little)
+        }
+    }
+    .None
+}
+
+/// The `n`-byte integer at `at`, when the data reaches that far.
+priv fn read_uint(data: [u8], at: u64, n: u64, little: bool) -> Option<u64> {
+    if at + n > data.len() { return .None }
+    let v: u64 = 0
+    for i in 0..n { v = v * 256 + data[if little { at + n - 1 - i } else { at + i }].to_u64() }
+    .Some(v)
+}

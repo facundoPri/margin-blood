@@ -1,0 +1,573 @@
+/// Ported one for one from the Rust crate's tests.
+namespace markdown
+
+priv fn one(line: str) -> LineInfo {
+    let infos = parse_document(line)
+    assert infos.len() == 1
+    infos[0].clone()
+}
+
+priv fn kind(line: str) -> LineKind { one(line).kind }
+
+priv fn kinds(text: str) -> Vec<LineKind> {
+    let out: Vec<LineKind> = []
+    for i in parse_document(text) { out.push(i.kind) }
+    out
+}
+
+priv fn cut(line: str, r: Range) -> str { line[r.start..r.end] }
+
+/// `marker|content`.
+priv fn parts(line: str) -> str {
+    let info = one(line)
+    "${cut(line, info.marker)}|${cut(line, info.content)}"
+}
+
+priv fn style_name(s: InlineStyle) -> str {
+    match s {
+        .Bold => "Bold"
+        .Italic => "Italic"
+        .BoldItalic => "BoldItalic"
+        .Strike => "Strike"
+        .Code => "Code"
+        .Link => "Link"
+    }
+}
+
+/// `Style:span text` for every span of a single line.
+priv fn styles(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in one(line).spans { out.push("${style_name(s.style)}:${cut(line, s.range)}") }
+    out
+}
+
+/// `Style:span text`, then each marker's text, for every span.
+priv fn spans(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in one(line).spans {
+        out.push("${style_name(s.style)}:${cut(line, s.range)}")
+        for m in s.markers { out.push(cut(line, m).clone()) }
+    }
+    out
+}
+
+priv fn plain(line: str) -> str { one(line).plain_text(line) }
+
+priv fn cont(prefix: str) -> Continuation { .Continue(prefix.clone()) }
+
+priv fn range(start: u64, end: u64) -> Range { Range { start, end } }
+
+test "list levels follow indentation" {
+    let doc = parse_document("- a\n  - [ ] b\n    1. c\n  - d\n\n- e\n      - f\npara\n  - g")
+    assert list_levels(doc) == [0, 1, 2, 1, 0, 0, 1, 0, 0]
+}
+
+test "image_ref only matches whole line images" {
+    // Spaces in the path are not a reference.
+    assert image_ref("![](20260101-000000.assets/a b.png)") is .None
+    let line = "  ![shot](n.assets/x.png)  "
+    let .Some(r) = image_ref(line) else { assert false; return }
+    assert cut(line, r) == "n.assets/x.png"
+    assert image_ref("![](x.png) tail") is .None
+    assert image_ref("text ![](x.png)") is .None
+    assert image_ref("![]()") is .None
+    assert image_ref("[](x.png)") is .None
+}
+
+test "image width parses and serializes" {
+    let line = "![a](n.assets/x.png){width=320}"
+    let .Some(r) = image_ref(line) else { assert false; return }
+    assert cut(line, r) == "n.assets/x.png"
+    assert image_width(line) == .Some(320)
+    assert image_width("![](x.png)") is .None
+    assert image_width("text {width=3}") is .None
+    // A malformed suffix is not a width, and the line is not a reference.
+    assert image_ref("![](x.png){width=}") is .None
+    assert image_ref("![](x.png){width=1x}") is .None
+    assert image_ref("![](x.png){width=0}") is .None
+
+    assert set_image_width("  ![](x.png)", 240) == .Some("  ![](x.png){width=240}")
+    // Replaces the old width.
+    assert set_image_width("![](x.png){width=320} ", 100) == .Some("![](x.png){width=100}")
+    assert set_image_width("para", 10) is .None
+    let .Some(round) = set_image_width("![](x.png)", 512) else { assert false; return }
+    assert image_width(round) == .Some(512)
+}
+
+test "code blocks span fence to fence" {
+    let doc = parse_document("a\n```rust\nlet x;\n```\nb\n```\n```\n```py\nopen")
+    let blocks = code_blocks(doc)
+    assert blocks == [
+        CodeBlock { open: 1, close: .Some(3) },
+        CodeBlock { open: 5, close: .Some(6) },
+        CodeBlock { open: 7, close: .None },
+    ]
+    assert blocks[0].lines(9) == range(1, 4)
+    assert blocks[0].body(9) == range(2, 3)
+    assert blocks[1].body(9) == range(6, 6)
+    assert blocks[2].lines(9) == range(7, 9)
+    assert blocks[2].body(9) == range(8, 9)
+    assert fence_language("```rust") == .Some("rust")
+    assert fence_language("  ```` py  extra") == .Some("py")
+    assert fence_language("```") is .None
+    assert fence_language("text") is .None
+}
+
+// ---- document ----
+
+test "empty document is one blank line" {
+    assert kinds("") == [.Blank]
+}
+
+test "one info per line including trailing newline" {
+    assert parse_document("a\nb\n").len() == 3
+}
+
+test "blank lines are whitespace only" {
+    assert kinds("  \n\t\nx") == [.Blank, .Blank, .Paragraph]
+}
+
+test "crlf is excluded from content" {
+    let infos = parse_document("# Title\r\nbody\r\n")
+    assert infos[0].kind == .Heading(1)
+    assert infos[0].content == range(2, 7)
+    assert infos[1].content == range(0, 4)
+}
+
+test "crlf task is still a task" {
+    assert kinds("- [ ]\r\n")[0] == .Task { checked: false }
+}
+
+// ---- headings ----
+
+test "heading levels one to six" {
+    for level: u64 in 1..7 {
+        let line = "${std.text.repeat("#", level)} Title"
+        assert kind(line) == .Heading(level.to_u8())
+    }
+}
+
+test "seven hashes is paragraph" {
+    assert kind("####### x") == .Paragraph
+}
+
+test "hashtag without space is paragraph" {
+    assert kind("#tag") == .Paragraph
+    assert kind("#") == .Paragraph
+}
+
+test "heading marker and content" {
+    assert parts("## Plan") == "## |Plan"
+}
+
+test "heading with tab separator" {
+    assert kind("#\tTitle") == .Heading(1)
+}
+
+test "empty heading has empty content" {
+    assert parts("## ") == "## |"
+}
+
+test "heading content has inline spans" {
+    assert styles("# **Big** plan") == ["Bold:**Big**"]
+}
+
+// ---- lists ----
+
+test "bullets with all markers" {
+    for line in ["- a", "* a", "+ a"] {
+        assert kind(line) == .Bullet
+        assert parts(line) == "${line[..2]}|a"
+    }
+}
+
+test "dash without space is paragraph" {
+    assert kind("-a") == .Paragraph
+    assert kind("-") == .Paragraph
+    assert kind("-5 + 3") == .Paragraph
+}
+
+test "empty bullet is bullet with empty content" {
+    assert kind("- ") == .Bullet
+    assert parts("- ") == "- |"
+}
+
+test "nested bullet indent and marker skip whitespace" {
+    let info = one("    - deep")
+    assert info.kind == .Bullet
+    assert info.indent == 4
+    assert info.marker == range(4, 6)
+    assert info.content == range(6, 10)
+}
+
+test "tab indent counts four columns" {
+    let info = one("\t\t- x")
+    assert info.indent == 8
+    assert info.marker == range(2, 4)
+}
+
+test "mixed indent" {
+    assert one(" \t* x").indent == 5
+}
+
+test "ordered with dot and paren" {
+    assert kind("1. a") == .Ordered(1)
+    assert kind("12) a") == .Ordered(12)
+    assert parts("12) a") == "12) |a"
+}
+
+test "ordered keeps written number" {
+    assert kind("007. x") == .Ordered(7)
+}
+
+test "number without delimiter space is paragraph" {
+    assert kind("1.5 + 2") == .Paragraph
+    assert kind("3.14") == .Paragraph
+    assert kind("2024") == .Paragraph
+    assert kind("1.") == .Paragraph
+}
+
+test "overlong ordered number is paragraph" {
+    assert kind("1234567890. x") == .Paragraph
+}
+
+test "ordered content is what calc sees" {
+    assert parts("2. 5 + 5") == "2. |5 + 5"
+}
+
+// ---- tasks ----
+
+test "unchecked and checked tasks" {
+    assert kind("- [ ] todo") == .Task { checked: false }
+    assert kind("- [x] done") == .Task { checked: true }
+    assert kind("- [X] done") == .Task { checked: true }
+}
+
+test "tasks with star and plus" {
+    assert kind("* [ ] a") == .Task { checked: false }
+    assert kind("+ [x] a") == .Task { checked: true }
+}
+
+test "task marker includes box and space" {
+    assert parts("  - [x] done") == "- [x] |done"
+}
+
+test "task without text" {
+    assert parts("- [ ]") == "- [ ]|"
+    assert parts("- [ ] ") == "- [ ] |"
+}
+
+test "bracket glued to text is bullet" {
+    assert kind("- [ ]x") == .Bullet
+    assert kind("- [y] x") == .Bullet
+    assert kind("- [] x") == .Bullet
+}
+
+// ---- quotes, separators ----
+
+test "quotes" {
+    assert parts("> said") == "> |said"
+    assert parts(">said") == ">|said"
+    assert kind(">") == .Quote
+}
+
+test "separators" {
+    for line in ["---", "***", "___", "- - -", "* * * *", "  ----------", "---  "] {
+        assert kind(line) == .Separator
+    }
+}
+
+test "not separators" {
+    assert kind("--") == .Paragraph
+    assert kind("-*-") == .Paragraph
+    assert kind("--- x") == .Paragraph
+    assert kind("**") == .Paragraph
+}
+
+test "separator marker covers syntax and content is empty" {
+    assert parts("- - -") == "- - -|"
+}
+
+// ---- fences ----
+
+test "fenced block lines" {
+    assert kinds("a\n```rust\nlet x = 1;\n# not heading\n```\nb") == [.Paragraph, .Fence, .Code, .Code, .Fence, .Paragraph]
+}
+
+test "unterminated fence runs to end" {
+    assert kinds("```\n- a\n**b**") == [.Fence, .Code, .Code]
+}
+
+test "code lines have no spans and full content" {
+    let infos = parse_document("```\n  **x** `y`\n```")
+    assert infos[1].spans.is_empty()
+    assert infos[1].content == range(0, 11)
+    assert infos[1].marker == range(0, 0)
+    assert infos[1].indent == 2
+}
+
+test "fence marker and info string" {
+    let infos = parse_document("```js\n```")
+    assert infos[0].marker == range(0, 3)
+    assert infos[0].content == range(3, 5)
+}
+
+test "closing fence with info string does not close" {
+    assert kinds("```\n```py\nx\n```") == [.Fence, .Code, .Code, .Fence]
+}
+
+test "closing fence needs at least opening length" {
+    assert kinds("````\n```\n````\nx") == [.Fence, .Code, .Fence, .Paragraph]
+}
+
+test "indented fence" {
+    assert kinds("  ```\nx\n  ```") == [.Fence, .Code, .Fence]
+}
+
+test "inline triple backticks with text is not fence" {
+    assert kinds("```a```\nx") == [.Paragraph, .Paragraph]
+}
+
+test "two backticks is not fence" {
+    assert kind("``") == .Paragraph
+}
+
+test "blank line inside fence is code" {
+    assert kinds("```\n\n```") == [.Fence, .Code, .Fence]
+}
+
+// ---- inline spans ----
+
+test "bold with markers" {
+    assert spans("a **b** c") == ["Bold:**b**", "**", "**"]
+    assert styles("__b__") == ["Bold:__b__"]
+}
+
+test "italic star and underscore" {
+    assert styles("*i* and _j_") == ["Italic:*i*", "Italic:_j_"]
+}
+
+test "bold italic" {
+    assert spans("***x***") == ["BoldItalic:***x***", "***", "***"]
+}
+
+test "strike" {
+    assert spans("~~gone~~") == ["Strike:~~gone~~", "~~", "~~"]
+}
+
+test "single tilde is plain" {
+    assert spans("~5 apples~").is_empty()
+}
+
+test "code span" {
+    assert spans("run `cargo test` now") == ["Code:`cargo test`", "`", "`"]
+}
+
+test "double backtick code may contain backtick" {
+    assert styles("``a ` b``") == ["Code:``a ` b``"]
+}
+
+test "no styling inside code" {
+    assert styles("`**not bold**`") == ["Code:`**not bold**`"]
+}
+
+test "code span hides closing emphasis" {
+    // The `*` inside code cannot close the italic.
+    for s in one("*a `*` b").spans { assert s.style == .Code }
+}
+
+test "link markers" {
+    assert spans("see [docs](https://x.y/a_b) ok") == ["Link:[docs](https://x.y/a_b)", "[", "](https://x.y/a_b)"]
+}
+
+test "link url with parens" {
+    assert styles("[w](https://en.wikipedia.org/wiki/A_(b))") == ["Link:[w](https://en.wikipedia.org/wiki/A_(b))"]
+}
+
+test "bracket without url is plain" {
+    assert spans("[x] and [y]").is_empty()
+    assert spans("[x] (y)").is_empty()
+    assert spans("[open(").is_empty()
+}
+
+test "unclosed delimiters are plain" {
+    for line in ["**bold", "*it", "`code", "~~gone", "__x", "a ** b", "[t](u"] {
+        assert spans(line).is_empty()
+    }
+}
+
+test "mismatched lengths do not pair" {
+    assert spans("**a*").is_empty()
+}
+
+test "whitespace after opener is not emphasis" {
+    assert spans("a * b * c").is_empty()
+    assert spans("** x **").is_empty()
+}
+
+test "whitespace before closer is not emphasis" {
+    assert spans("*a *").is_empty()
+}
+
+test "intraword underscore is plain" {
+    assert spans("snake_case_name").is_empty()
+    assert spans("my_var = 5").is_empty()
+}
+
+test "math multiplication is plain" {
+    assert spans("2*3*4").is_empty()
+    assert spans("width*height*2").is_empty()
+    assert spans("2**3**2").is_empty()
+}
+
+test "multiple spans sorted" {
+    let s = one("**a** _b_ `c` ~~d~~ [e](f)")
+    assert s.spans.len() == 5
+    for i in 1..s.spans.len() {
+        assert s.spans[i - 1].range.start < s.spans[i].range.start
+        assert s.spans[i - 1].range.end <= s.spans[i].range.start
+    }
+}
+
+test "nested emphasis reports outer span only" {
+    assert styles("*a **b** c*") == ["Italic:*a **b** c*"]
+}
+
+test "escaped delimiters are plain" {
+    assert spans("\\*not\\*").is_empty()
+    assert spans("\\`x\\`").is_empty()
+}
+
+test "escaped closer is skipped" {
+    assert styles("*a\\*b*") == ["Italic:*a\\*b*"]
+}
+
+test "span ranges are line offsets after marker" {
+    let info = one("- **x**")
+    assert info.spans[0].range == range(2, 7)
+    assert info.spans[0].markers == [range(2, 4), range(5, 7)]
+}
+
+test "spans after unicode use byte offsets" {
+    let line = "café **ñ**"
+    assert cut(line, one(line).spans[0].range) == "**ñ**"
+}
+
+test "emphasis next to unicode letters is intraword" {
+    assert spans("é*x*é").is_empty()
+}
+
+test "emphasis next to punctuation" {
+    assert styles("(*x*).") == ["Italic:*x*"]
+}
+
+test "quote and task content has spans" {
+    assert styles("> **q**") == ["Bold:**q**"]
+    assert styles("- [ ] `x`") == ["Code:`x`"]
+}
+
+test "separators and fences have no spans" {
+    assert one("***").spans.is_empty()
+    assert parse_document("```**a**")[0].spans.is_empty()
+}
+
+// ---- plain text / strip_markers ----
+
+test "plain text drops inline markers" {
+    assert plain("## **Big** _plan_ for `x`") == "Big plan for x"
+}
+
+test "plain text keeps link text only" {
+    assert plain("- see [docs](http://a.b)!") == "see docs!"
+}
+
+test "strip_markers block prefix" {
+    assert strip_markers("## Plan ") == "Plan"
+    assert strip_markers("  - [x] done") == "done"
+    assert strip_markers("3. x") == "x"
+    assert strip_markers("> q") == "q"
+    assert strip_markers("---") == ""
+    assert strip_markers("plain") == "plain"
+}
+
+// ---- toggle_task ----
+
+test "toggle unchecked to checked and back" {
+    assert toggle_task("- [ ] buy") == .Some("- [x] buy")
+    assert toggle_task("- [x] buy") == .Some("- [ ] buy")
+    assert toggle_task("- [X] buy") == .Some("- [ ] buy")
+}
+
+test "toggle preserves indent and marker char" {
+    assert toggle_task("\t  * [ ] a") == .Some("\t  * [x] a")
+}
+
+test "toggle empty task" {
+    assert toggle_task("- [ ]") == .Some("- [x]")
+}
+
+test "toggle non task is none" {
+    for line in ["- buy", "buy", "[ ] buy", "1. [ ] x", ""] {
+        assert toggle_task(line) is .None
+    }
+}
+
+test "toggle keeps crlf" {
+    assert toggle_task("- [ ] a\r") == .Some("- [x] a\r")
+}
+
+// ---- continuation ----
+
+test "continue bullets" {
+    assert continuation("- item") == cont("- ")
+    assert continuation("* item") == cont("* ")
+    assert continuation("+ item") == cont("+ ")
+}
+
+test "continue nested bullet keeps indent" {
+    assert continuation("    - item") == cont("    - ")
+    assert continuation("\t- item") == cont("\t- ")
+}
+
+test "continue task is unchecked" {
+    assert continuation("  - [x] done") == cont("  - [ ] ")
+    assert continuation("- [ ] todo") == cont("- [ ] ")
+}
+
+test "continue ordered increments" {
+    assert continuation("3. x") == cont("4. ")
+    assert continuation("9) x") == cont("10) ")
+    assert continuation("  1. x") == cont("  2. ")
+}
+
+test "continue quotes" {
+    assert continuation("> q") == cont("> ")
+    assert continuation("> > q") == cont("> > ")
+    assert continuation(">q") == cont("> ")
+}
+
+test "empty items end the list" {
+    for line in ["- ", "  - ", "- [ ] ", "- [x]", "4. ", "> ", ">", "> >", "-   "] {
+        assert continuation(line) == .EndList
+    }
+}
+
+test "non list lines have no continuation" {
+    for line in ["text", "# Heading", "---", "", "-", "1.5", "```"] {
+        assert continuation(line) == .None
+    }
+}
+
+test "continuation ignores trailing cr" {
+    assert continuation("- a\r") == cont("- ")
+}
+
+// ---- beyond the Rust tests: Unicode whitespace, which Blood's own trims skip ----
+
+test "unicode whitespace trims like Rust" {
+    assert kind("\u{a0}\u{2003}") == .Blank
+    assert strip_markers("# \u{a0}Plan\u{3000}") == "Plan"
+    assert trim("\u{2003}é \u{b}") == "é"
+    assert trim(" \u{a0} ") == ""
+    assert fence_language("```\u{a0}rust\u{a0}x") == .Some("rust")
+}

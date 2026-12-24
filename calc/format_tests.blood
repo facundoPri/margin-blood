@@ -1,0 +1,56 @@
+namespace calc
+
+test "number forms" {
+    let cases: [(f64, str)] = [
+        (0.0, "0"),
+        (-0.0, "0"),
+        (1.0, "1"),
+        (1234.5, "1,234.5"),
+        (-1234567.25, "-1,234,567.25"),
+        (0.1 + 0.2, "0.3"),
+        (1.0 / 3.0, "0.333333"),
+        (2.0 / 3.0, "0.666667"),
+        (100.0, "100"),
+        (999999.0, "999,999"),
+        (1e14, "100,000,000,000,000"),
+        (1e15, "1e15"),
+        (1.5e20, "1.5e20"),
+        (0.0001, "0.0001"),
+        (0.00001, "1e-5"),
+        (-2.5e-7, "-2.5e-7"),
+        (123456789.123456, "123,456,789.1"),
+        (123456789012.0, "123,456,789,012"),
+        (999999999999999.0, "999,999,999,999,999"),
+    ]
+    for (v, want) in cases { assert number_text(v) == want }
+}
+
+/// `fmt_f64_sci` alone would round these ties away from zero.
+test "exact ties round to even" {
+    let cases: [(f64, i64, str, i64)] = [
+        (12.25, 2, "1.22", 1),
+        (12.75, 2, "1.28", 1),
+        (0.125, 1, "1.2", -1),
+        (99.5, 1, "1.0", 2),
+        (98.5, 1, "9.8", 1),
+        (1e22, 6, "1.000000", 22),
+    ]
+    for (v, decimals, mantissa, exp) in cases {
+        assert Sci.of(v, decimals) == Sci { mantissa: mantissa.clone(), exp }
+    }
+}
+
+test "money forms" {
+    assert money(12.5, "USD") == "$12.50"
+    assert money(-3.0, "EUR") == "-€3.00"
+    assert money(1234.0, "CHF") == "1,234.00 CHF"
+    assert money(-0.001, "GBP") == "£0.00"
+    assert money(1234567890.12, "USD") == "$1,234,567,890.12"
+}
+
+test "radix forms" {
+    assert radix_text(255.0, .Hex) == .Some("0xFF")
+    assert radix_text(-5.0, .Bin) == .Some("-0b101")
+    assert radix_text(8.0, .Oct) == .Some("0o10")
+    assert radix_text(1.5, .Hex) is .None
+}

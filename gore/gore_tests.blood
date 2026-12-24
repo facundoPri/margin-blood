@@ -1,0 +1,141 @@
+namespace gore
+
+test "a burst is repeatable and stays within the queue" {
+    let a: gore.Spatter = gore.Spatter.new(7, 0.6)
+    let b: gore.Spatter = gore.Spatter.new(7, 0.6)
+    a.burst(100.0, 50.0, 1.0, 0.0, 0.0)
+    b.burst(100.0, 50.0, 1.0, 0.0, 0.0)
+    assert a.drops.len() == b.drops.len()
+    assert a.drops.len() > 40
+    assert a.drops[9].vx == b.drops[9].vx
+    for _ in 0..200 { a.burst(1.0, 1.0, 3.0, 0.0, 0.0) }
+    assert a.drops.len() == gore.MAX_QUEUED
+}
+
+test "intensity scales the mess" {
+    let low: gore.Spatter = gore.Spatter.new(7, 0.0)
+    let high: gore.Spatter = gore.Spatter.new(7, 1.0)
+    low.burst(0.0, 0.0, 1.0, 0.0, 0.0)
+    high.burst(0.0, 0.0, 1.0, 0.0, 0.0)
+    assert low.drops.len() > 0
+    assert high.drops.len() > 2 * low.drops.len()
+}
+
+test "a slash covers its line from left to right" {
+    let s: gore.Spatter = gore.Spatter.new(3, 0.6)
+    s.slash(40.0, 240.0, 80.0, 1.0)
+    assert s.drops[0].x >= 40.0 && s.drops[0].x < 60.0
+    assert s.drops[0].z < 10.0
+    let far: bool = false
+    for d in s.drops { if d.x > 220.0 && d.z > 70.0 { far = true } }
+    assert far
+}
+
+test "trigonometry is good enough to aim with" {
+    for i in 0..32 {
+        let a: f32 = i.to_f32() * std.f32.TAU / 32.0
+        let s: f32 = gore.sin(a)
+        let c: f32 = gore.cos(a)
+        assert std.f32.abs(s * s + c * c - 1.0) < 0.01
+    }
+    assert std.f32.abs(gore.sin(std.f32.HALF_PI) - 1.0) < 0.001
+    assert gore.sin(std.f32.PI * 1.5) < - 0.99
+}
+
+test "typing raises the heart rate and rest brings it back" {
+    let h: gore.Heart = gore.Heart.rest()
+    assert !h.beating()
+    for _ in 0..600 {
+        h.stroke(1.0)
+        h.tick(0.1)
+    }
+    assert h.bpm > 140.0
+    assert h.bpm < gore.MAX_BPM
+    assert h.beating()
+    for _ in 0..600 { h.tick(0.1) }
+    assert h.bpm < gore.RESTING_BPM + 1.0
+    assert !h.beating()
+    assert h.pulse() == 0.0
+}
+
+test "the pulse is a lub and a softer dub" {
+    let h: gore.Heart = gore.Heart { idle: 0.0, bpm: gore.MAX_BPM }
+    h.phase = 0.06
+    let lub: f32 = h.pulse()
+    h.phase = 0.30
+    let dub: f32 = h.pulse()
+    h.phase = 0.75
+    assert lub > dub && dub > 0.3
+    assert h.pulse() == 0.0
+    assert gore.ecg(0.30) > 0.9
+    assert gore.ecg(0.342) < 0.0
+}
+
+test "a pane sleeps once the blood has dried and faded" {
+    let p: gore.Pane = gore.Pane.new(1, gore.Style {})
+    p.params.film_h = 300.0
+    assert !p.awake()
+    p.burst(10.0, 10.0, 1.0, 0.0, 0.0)
+    assert p.awake() && p.dirty()
+    let seconds: f32 = 0.0
+    while p.awake() && seconds < 120.0 {
+        let _: gore.Params = p.advance(0.1)
+        seconds += 0.1
+    }
+    assert seconds > 20.0 && seconds < 60.0
+}
+
+test "typing alone wakes the pane and the setting turns that off" {
+    let p: gore.Pane = gore.Pane.new(1, gore.Style {})
+    p.stroke(1.0)
+    assert p.awake() && !p.dirty()
+    let q: gore.Pane = gore.Pane.new(1, gore.Style { heartbeat: false })
+    q.stroke(1.0)
+    assert !q.awake()
+}
+
+test "a wipe runs to the bottom and leaves a clean pane" {
+    let p: gore.Pane = gore.Pane.new(1, gore.Style { heartbeat: false })
+    p.params.film_h = 300.0
+    p.start_wipe()
+    assert p.wipe < 0.0
+    p.flood()
+    p.start_wipe()
+    assert p.wipe == 0.0
+    let last: f32 = 0.0
+    for _ in 0..60 {
+        let now: gore.Params = p.advance(0.05)
+        assert now.wipe_y < 0.0 || now.wipe_y > last
+        last = now.wipe_y
+    }
+    assert !p.dirty() && p.wipe < 0.0
+}
+
+test "still blood when drips are off" {
+    let p: gore.Pane = gore.Pane.new(1, gore.Style { drips: false })
+    p.drip(5.0, 5.0, 2.0)
+    assert p.spatter.drops.len() == 0
+    let now: gore.Params = p.advance(0.016)
+    assert now.gravity_y == 0.0 && now.pool == 0.0
+}
+
+test "the GPU paints a burst and leaves the rest of the window alone" {
+    provide { gore.Host } {
+        let p: gore.Pane = gore.Pane.new(5, gore.Style { heartbeat: false })
+        // Without a GPU there is no blood, and nothing else to check.
+        if p.fit(160.0, 100.0, 1.0) {
+            p.burst(80.0, 40.0, 1.0, 0.0, 0.0)
+            for _ in 0..24 { assert p.frame(0.016) }
+            let out: Vec<u8> = Vec.filled(160 * 100 * 4, 0)
+            assert gore.Host.read(p.handle, mut out) != 0
+            let red: u64 = 0
+            for i in 0..16000 { if out[i * 4 + 3] > 128 && out[i * 4] > out[i * 4 + 1] { red += 1 } }
+            assert red > 200 && red < 9000
+            assert out[3] == 0
+            assert p.fit(200.0, 120.0, 1.0)
+            assert p.frame(0.016)
+            p.release()
+        }
+        assert p.handle == 0
+    }
+}

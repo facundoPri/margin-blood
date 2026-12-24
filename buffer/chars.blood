@@ -1,0 +1,106 @@
+/// Character classes and the text helpers the model shares. Offsets are bytes.
+namespace buffer
+
+/// What word motion and double-click group together.
+@derive(Copy, Eq, Show)
+pub enum CharClass { Word, Space, Punct, Newline }
+
+pub fn char_class(c: std.text.Char) -> CharClass {
+    if c == '\n' {
+        .Newline
+    } else if std.text.is_whitespace(c) {
+        .Space
+    } else if std.text.is_alphanumeric(c) || c == '_' {
+        .Word
+    } else {
+        .Punct
+    }
+}
+
+/// The class of the character starting at byte `at`.
+pub fn class_at(s: str, at: u64) -> CharClass { char_class(s.decode_char(at).c) }
+
+/// `s` without leading or trailing Unicode whitespace (`std.text.trim` is ASCII only).
+pub fn trimmed(s: str) -> view str {
+    let from: u64 = 0
+    while from < s.len() {
+        let d = s.decode_char(from)
+        if !std.text.is_whitespace(d.c) { break }
+        from += d.len
+    }
+    let to = s.len()
+    while to > from {
+        let at = s.char_start_before(to)
+        if !std.text.is_whitespace(s.decode_char(at).c) { break }
+        to = at
+    }
+    s[from..to]
+}
+
+/// Whether `s` is empty or only whitespace.
+pub fn is_blank(s: str) -> bool { trimmed(s).is_empty() }
+
+/// Whether `s` holds any whitespace.
+priv fn has_space(s: str) -> bool {
+    let at: u64 = 0
+    while at < s.len() {
+        let d = s.decode_char(at)
+        if std.text.is_whitespace(d.c) { return true }
+        at += d.len
+    }
+    false
+}
+
+/// Exactly one character, not a newline: an ordinary keystroke.
+pub fn is_single_typed_char(text: str) -> bool {
+    !text.is_empty() && text.byte(0) != '\n' && text.decode_char(0).len == text.len()
+}
+
+/// Bytes `a` and `b` share at their start, whole characters only.
+pub fn common_prefix(a: str, b: str) -> u64 {
+    let at: u64 = 0
+    while at < a.len() && at < b.len() {
+        let x = a.decode_char(at)
+        if x.c != b.decode_char(at).c { break }
+        at += x.len
+    }
+    at
+}
+
+/// Bytes `a` and `b` share at their end, whole characters only.
+pub fn common_suffix(a: str, b: str) -> u64 {
+    let n: u64 = 0
+    while n < a.len() && n < b.len() {
+        let i = a.char_start_before(a.len() - n)
+        let j = b.char_start_before(b.len() - n)
+        let x = a.decode_char(i)
+        if x.c != b.decode_char(j).c { break }
+        n += x.len
+    }
+    n
+}
+
+/// UTF-16 code units of one character.
+priv fn utf16_len(c: std.text.Char) -> u64 { if c >= 65536 { 2 } else { 1 } }
+
+/// Byte offset in `text` of a UTF-16 offset (clamped).
+pub fn utf16_to_byte(text: str, utf16: u64) -> u64 {
+    let units: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        if units >= utf16 { return at }
+        let d = text.decode_char(at)
+        units += utf16_len(d.c)
+        at += d.len
+    }
+    text.len()
+}
+
+/// Pasted text with `\r\n` and `\r` turned into `\n`.
+pub fn normalize_paste(text: view str) -> str { text.to_owned().replace("\r\n", "\n").replace("\r", "\n") }
+
+priv fn range(start: u64, end: u64) -> markdown.Range { markdown.Range { start, end } }
+priv fn span_len(r: markdown.Range) -> u64 { if r.end > r.start { r.end - r.start } else { 0 } }
+priv fn span_has(r: markdown.Range, x: u64) -> bool { r.start <= x && x < r.end }
+priv fn min(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+priv fn max(a: u64, b: u64) -> u64 { if a > b { a } else { b } }

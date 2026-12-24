@@ -1,0 +1,152 @@
+/// `last_edit`: the extent each operation reports, and invariants under random editing.
+namespace buffer
+
+priv fn extent(at: u64, removed: u64, inserted: u64) -> Edit { Edit { at, removed, inserted } }
+
+/// Outside the reported extent the text is untouched.
+priv fn extent_holds(before: str, b: Buffer) -> bool {
+    let e = b.last_edit()
+    let now = b.text()
+    before.len() + e.inserted == now.len() + e.removed
+        && before[..e.at] == now[..e.at]
+        && before[e.at + e.removed..] == now[e.at + e.inserted..]
+}
+
+test "typing and deleting report their bytes" {
+    let b = buf("caf|")
+    b.insert("é")
+    assert b.last_edit() == extent(3, 0, 2)
+    b.backspace()
+    assert b.last_edit() == extent(3, 2, 0)
+    b = buf("a «bc» d")
+    b.insert("xyz")
+    assert b.last_edit() == extent(2, 2, 3)
+    b = buf("one two|")
+    b.delete_word_backward()
+    assert b.last_edit() == extent(4, 3, 0)
+}
+
+test "a compound operation reports its whole extent" {
+    let b = buf("x\n«a\nb»\ny")
+    b.toggle_block(.Bullet)
+    // `a\nb` became `- a\n- b`; the extent ends at the last marker.
+    assert b.last_edit() == extent(2, 2, 6)
+    let _ = b.undo()
+    assert b.last_edit() == extent(2, 6, 2)
+    let _ = b.redo()
+    assert b.last_edit() == extent(2, 2, 6)
+}
+
+test "an operation that changes nothing reports an empty edit at the caret" {
+    let b = buf("|ab")
+    b.insert("x")
+    b.move_doc_start(false)
+    b.backspace()
+    assert b.last_edit() == extent(0, 0, 0)
+    b.move_doc_end(false)
+    b.insert("")
+    assert b.last_edit() == extent(3, 0, 0)
+    assert !b.toggle_task(0)
+    assert b.last_edit() == extent(3, 0, 0)
+}
+
+test "replacing the whole text reports everything" {
+    let b = buf("abc|")
+    b.set_text("hello")
+    assert b.last_edit() == extent(0, 3, 5)
+}
+
+test "platform text input goes through utf16 ranges" {
+    let b = buf("😀b|")
+    b.replace_text(.Some(range(2, 3)), "x")
+    assert show(b) == "😀x|"
+    b.replace_and_mark_utf16(.Some(range(0, 2)), "かな", .Some(range(1, 2)))
+    assert b.text() == "かなx"
+    assert b.selection() == range(3, 6)
+    assert b.cancel_composition()
+    assert show(b) == "|x"
+    assert !b.cancel_composition()
+}
+
+test "pasted newlines are normalized" {
+    assert normalize_paste("a\r\nb\rc\n") == "a\nb\nc\n"
+}
+
+test "triple click takes the newline and drags extend by unit" {
+    let b = Buffer.new("ab\ncd\nef")
+    assert b.full_line_range(1) == range(3, 6)
+    assert b.full_line_range(2) == range(6, 8)
+    b.extend_by_unit(range(3, 6), range(6, 8))
+    assert b.anchor() == 3 && b.cursor() == 8
+    b.extend_by_unit(range(3, 6), range(0, 3))
+    assert b.anchor() == 6 && b.cursor() == 0
+}
+
+/// A small linear congruential generator: the same sequence every run.
+@derive(Copy)
+priv struct Dice { state: u64 }
+
+priv fn Dice.roll(mut d: Dice, n: u64) -> u64 {
+    d.state = (d.state * 1103515245 + 12345) % 2147483648
+    d.state / 65536 % n
+}
+
+priv const PIECES: [str; 14] = [
+    "a", " ", "\n", "- ", "  - ", "1. ", "**", "`", "```\n", "é", "👍🏽", "![](a.png)", "\n![](a.png)\n", "- [ ] t",
+]
+
+priv fn random_step(mut b: Buffer, mut d: Dice) {
+    let end = b.len() + 2
+    let p = d.roll(end)
+    let q = d.roll(end)
+    match d.roll(26) {
+        0 | 1 | 2 | 3 | 4 => b.insert(PIECES[d.roll(14)])
+        5 => b.set_selection(p, q)
+        6 => b.move_to(p, false)
+        7 => b.newline()
+        8 => b.backspace()
+        9 => b.delete_forward()
+        10 => b.delete_word_backward()
+        11 => b.delete_to_line_start()
+        12 => b.indent()
+        13 => b.outdent()
+        14 => b.toggle_inline(.Bold)
+        15 => b.toggle_inline(.Italic)
+        16 => b.toggle_block(.Quote)
+        17 => b.toggle_block(.Ordered)
+        18 => b.toggle_code_block()
+        19 => b.insert_link()
+        20 => b.insert_line("![](a.png)")
+        21 => {
+            let line = d.roll(b.line_count())
+            let target = d.roll(b.line_count() + 1)
+            let blocks = markdown.code_blocks(markdown.parse_document(b.text()))
+            if b.resolve_drop(line, target, 0.5, false, blocks) is .Some(to) { let _ = b.move_list_item(line, to) }
+        }
+        22 => b.replace_and_mark(.None, "か", .None)
+        23 => { let _ = b.undo() }
+        24 => { let _ = b.redo() }
+        _ => { let _ = b.toggle_task(d.roll(b.line_count())) }
+    }
+}
+
+test "random editing keeps the extent honest and undoes to the start" {
+    for seed in 0..40 {
+        let d = Dice { state: seed + 1 }
+        let b = img("- a\n  - b\n![](a.png)\nword|")
+        let first = b.text().to_owned()
+        for _ in 0..120 {
+            let before = b.text().to_owned()
+            let version = b.version()
+            random_step(mut b, mut d)
+            if b.version() != version { assert extent_holds(before, b) } else { assert b.text() == before }
+            assert b.text().is_char_boundary(b.cursor()) && b.text().is_char_boundary(b.anchor())
+        }
+        let last = b.text().to_owned()
+        while b.redo() { last = b.text().to_owned() }
+        while b.undo() { }
+        assert b.text() == first
+        while b.redo() { }
+        assert b.text() == last
+    }
+}

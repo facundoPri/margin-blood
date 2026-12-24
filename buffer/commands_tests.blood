@@ -1,0 +1,389 @@
+/// The markdown editing commands.
+namespace buffer
+
+// ---- formatting bar commands ----
+
+test "link wraps the selection with the caret in the url" {
+    let b = buf("see «docs» here")
+    b.insert_link()
+    assert show(b) == "see [docs](|) here"
+    b.undo()
+    assert b.text() == "see docs here"
+
+    let b = buf("wo|rd")
+    b.insert_link()
+    assert show(b) == "[word](|)"
+
+    let b = buf("a | b")
+    b.insert_link()
+    assert show(b) == "a [](|) b"
+
+    // A selected url goes in the parentheses; the caret goes to the label.
+    let b = buf("«https://x.y/z»")
+    b.insert_link()
+    assert show(b) == "[|](https://x.y/z)"
+}
+
+test "code block wraps lines and unwraps them" {
+    let b = buf("intro\n«a\nb»\nend")
+    b.toggle_code_block()
+    assert show(b) == "intro\n```\n«a\nb»\n```\nend"
+    b.toggle_code_block()
+    assert show(b) == "intro\n«a\nb»\nend"
+    b.undo()
+    b.undo()
+    assert b.text() == "intro\na\nb\nend"
+
+    let b = buf("x\n|")
+    b.toggle_code_block()
+    assert show(b) == "x\n```\n|\n```"
+    b.undo()
+    assert b.text() == "x\n"
+}
+
+test "code block keeps a selection ending at the next line" {
+    let b = buf("«a\nb\n»c")
+    b.toggle_code_block()
+    assert show(b) == "```\n«a\nb\n```\n»c"
+    b.undo()
+    assert show(b) == "«a\nb\n»c"
+}
+
+test "code block between two blocks wraps instead of merging them" {
+    let b = buf("```\nx\n```\n|y\n```\nz\n```")
+    b.toggle_code_block()
+    assert b.text() == "```\nx\n```\n```\ny\n```\n```\nz\n```"
+}
+
+test "quote toggles on selected lines" {
+    let b = buf("«a\nb»")
+    b.toggle_block(.Quote)
+    assert b.text() == "> a\n> b"
+    b.toggle_block(.Quote)
+    assert b.text() == "a\nb"
+}
+
+test "clear heading turns headings into body text" {
+    let b = buf("«## Title\n- item\n# Top»")
+    b.clear_heading()
+    assert b.text() == "Title\n- item\nTop"
+    b.undo()
+    assert b.text() == "## Title\n- item\n# Top"
+}
+
+test "insert line puts an image on its own line" {
+    let b = buf("text|")
+    b.insert_line("![](n.assets/a.png)")
+    assert show(b) == "text\n![](n.assets/a.png)\n|"
+    b.undo()
+    assert show(b) == "text|"
+
+    // An empty line is reused, and an existing next line is kept.
+    let b = buf("a\n|\nb")
+    b.insert_line("![](x.png)")
+    assert show(b) == "a\n![](x.png)\n|b"
+
+    // Mid-line: the image goes after the line, the text is not split.
+    let b = buf("ab|cd\nnext")
+    b.insert_line("![](x.png)")
+    assert show(b) == "abcd\n![](x.png)\n|next"
+}
+
+// ---- indent / outdent ----
+
+test "tab on plain line inserts four spaces" {
+    let b = buf("ab|c")
+    b.indent()
+    assert show(b) == "ab    |c"
+}
+
+test "tab on list line indents by two" {
+    let b = buf("- item|")
+    b.indent()
+    assert show(b) == "  - item|"
+}
+
+test "tab indents only selected list lines" {
+    let b = buf("«- a\ntext\n1. b»")
+    b.indent()
+    assert b.text() == "  - a\ntext\n  1. b"
+}
+
+test "tab on multiline plain selection indents non blank lines" {
+    let b = buf("«a\n\nb»")
+    b.indent()
+    assert b.text() == "    a\n\n    b"
+}
+
+test "shift tab removes up to two spaces" {
+    let b = buf("«   - a\n - b\nc»")
+    b.outdent()
+    assert b.text() == " - a\n- b\nc"
+}
+
+test "shift tab moves caret with text" {
+    let b = buf("  - it|em")
+    b.outdent()
+    assert show(b) == "- it|em"
+}
+
+test "selection ending at column zero excludes that line" {
+    let b = buf("«- a\n»- b")
+    b.indent()
+    assert b.text() == "  - a\n- b"
+}
+
+// ---- inline formatting ----
+
+test "bold wraps selection and keeps it selected" {
+    let b = buf("a «word» b")
+    b.toggle_inline(.Bold)
+    assert show(b) == "a **«word»** b"
+}
+
+test "bold unwraps when surrounded" {
+    let b = buf("a **«word»** b")
+    b.toggle_inline(.Bold)
+    assert show(b) == "a «word» b"
+}
+
+test "bold unwraps when selection includes markers" {
+    let b = buf("«**word**»")
+    b.toggle_inline(.Bold)
+    assert show(b) == "«word»"
+}
+
+test "italic on caret wraps word and keeps caret in word" {
+    let b = buf("say he|llo now")
+    b.toggle_inline(.Italic)
+    assert show(b) == "say *he|llo* now"
+}
+
+test "italic does not unwrap bold" {
+    let b = buf("**«x»**")
+    b.toggle_inline(.Italic)
+    assert b.text() == "***x***"
+}
+
+test "code and strike markers" {
+    let b = buf("«x»")
+    b.toggle_inline(.Code)
+    assert show(b) == "`«x»`"
+    let b = buf("«x»")
+    b.toggle_inline(.Strike)
+    assert show(b) == "~~«x»~~"
+}
+
+test "inline on empty caret inserts pair" {
+    let b = buf("a |")
+    b.toggle_inline(.Bold)
+    assert show(b) == "a **|**"
+    b.toggle_inline(.Bold)
+    assert show(b) == "a |"
+}
+
+test "inline toggle is one undo step" {
+    let b = buf("«x»")
+    b.toggle_inline(.Bold)
+    b.undo()
+    assert show(b) == "«x»"
+}
+
+test "reversed selection stays reversed after wrap" {
+    let b = Buffer.new("ab")
+    b.set_selection(2, 0)
+    b.toggle_inline(.Code)
+    assert b.text() == "`ab`"
+    assert b.anchor() == 3 && b.cursor() == 1
+}
+
+// ---- block formatting ----
+
+test "heading toggles on and off" {
+    let b = buf("Ti|tle")
+    b.toggle_block(.Heading(1))
+    assert show(b) == "# Ti|tle"
+    b.toggle_block(.Heading(1))
+    assert show(b) == "Ti|tle"
+}
+
+test "heading level change replaces marker" {
+    let b = buf("## Title|")
+    b.toggle_block(.Heading(3))
+    assert show(b) == "### Title|"
+}
+
+test "bullet on empty line puts caret after marker" {
+    let b = buf("|")
+    b.toggle_block(.Bullet)
+    assert show(b) == "- |"
+}
+
+test "bullet replaces ordered marker" {
+    let b = buf("1. it|em")
+    b.toggle_block(.Bullet)
+    assert show(b) == "- it|em"
+}
+
+test "ordered numbers selected lines skipping blanks" {
+    let b = buf("«a\n\nb\nc»")
+    b.toggle_block(.Ordered)
+    assert b.text() == "1. a\n\n2. b\n3. c"
+}
+
+test "ordered removed when all lines ordered" {
+    let b = buf("«1. a\n2) b»")
+    b.toggle_block(.Ordered)
+    assert b.text() == "a\nb"
+}
+
+test "mixed lines get the marker instead of removal" {
+    let b = buf("«- a\nb»")
+    b.toggle_block(.Bullet)
+    assert b.text() == "- a\n- b"
+}
+
+test "task command converts bullet and toggles off" {
+    let b = buf("- buy milk|")
+    b.toggle_block(.Task)
+    assert show(b) == "- [ ] buy milk|"
+    b.toggle_block(.Task)
+    assert show(b) == "buy milk|"
+}
+
+test "task command recognises checked tasks" {
+    let b = buf("«- [x] a\n- [ ] b»")
+    b.toggle_block(.Task)
+    assert b.text() == "a\nb"
+}
+
+test "quote nests and unnests" {
+    let b = buf("- it|em")
+    b.toggle_block(.Quote)
+    assert show(b) == "> - it|em"
+    b.toggle_block(.Quote)
+    assert show(b) == "- it|em"
+}
+
+test "block command keeps indentation" {
+    let b = buf("  - it|em")
+    b.toggle_block(.Ordered)
+    assert show(b) == "  1. it|em"
+}
+
+test "heading replaces list marker" {
+    let b = buf("- [ ] x|")
+    b.toggle_block(.Heading(2))
+    assert show(b) == "## x|"
+}
+
+test "caret inside marker is clamped" {
+    let b = buf("#|# x")
+    b.toggle_block(.Heading(2))
+    assert b.text() == "x"
+    assert b.cursor() == 0
+}
+
+test "separator is not mistaken for a bullet" {
+    let b = buf("---|")
+    b.toggle_block(.Bullet)
+    assert show(b) == "- ---|"
+}
+
+// ---- helpers ----
+
+test "map offset through edits" {
+    let edits: Vec<Splice> = [Splice { range: range(0, 0), text: "- " }, Splice { range: range(5, 7), text: "x" }]
+    assert map_offset(0, edits) == 2
+    assert map_offset(3, edits) == 5
+    assert map_offset(6, edits) == 8
+    assert map_offset(9, edits) == 10
+}
+
+test "parse prefix kinds" {
+    assert parse_prefix("# a").kind == .Heading(1)
+    assert parse_prefix("#a").kind == .None
+    assert parse_prefix("* a").kind == .Bullet
+    assert parse_prefix("- [X] a").kind == .Task
+    assert parse_prefix("- [ ]").kind == .Task
+    assert parse_prefix("12) a").kind == .Ordered
+    assert parse_prefix(">a").kind == .Quote
+    assert parse_prefix("  - a").indent == 2
+    assert parse_prefix("1.5 apples").kind == .None
+}
+
+// ---- markdown-crate dependent ----
+
+test "enter continues bullet list" {
+    let b = buf("- one|")
+    b.newline()
+    assert show(b) == "- one\n- |"
+}
+
+test "enter continues task list unchecked" {
+    let b = buf("- [x] done|")
+    b.newline()
+    assert show(b) == "- [x] done\n- [ ] |"
+}
+
+test "enter increments ordered list" {
+    let b = buf("3. three|")
+    b.newline()
+    assert show(b) == "3. three\n4. |"
+}
+
+test "enter on empty item ends list" {
+    let b = buf("- a\n- |")
+    b.newline()
+    assert show(b) == "- a\n|"
+}
+
+test "enter continuation is one undo step" {
+    let b = buf("- one|")
+    b.newline()
+    b.undo()
+    assert show(b) == "- one|"
+}
+
+test "toggle task flips checkbox without moving caret" {
+    let b = buf("- [ ] bu|y\nx")
+    assert b.toggle_task(0)
+    assert show(b) == "- [x] bu|y\nx"
+    assert b.toggle_task(0)
+    assert show(b) == "- [ ] bu|y\nx"
+}
+
+test "toggle task is undoable" {
+    let b = buf("- [ ] a|")
+    b.toggle_task(0)
+    b.undo()
+    assert b.text() == "- [ ] a"
+}
+
+test "enter on plain line inserts newline" {
+    let b = buf("plain|")
+    b.newline()
+    assert show(b) == "plain\n|"
+}
+
+test "enter at line start inserts plain newline" {
+    let b = buf("|- item")
+    b.newline()
+    assert show(b) == "\n|- item"
+}
+
+test "enter replaces selection" {
+    let b = buf("a«bc»d")
+    b.newline()
+    assert show(b) == "a\n|d"
+    b.undo()
+    assert show(b) == "a«bc»d"
+}
+
+test "toggle task on non task line is noop" {
+    let b = buf("plain|")
+    assert !b.toggle_task(0)
+    assert !b.toggle_task(7)
+    assert b.text() == "plain"
+    assert !b.can_undo()
+}

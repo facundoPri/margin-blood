@@ -1,0 +1,56 @@
+/// The caret's line and block: calculator input, formatting state, what it reveals.
+namespace buffer
+
+test "caret in list marker covers list markers and their indent" {
+    let doc = markdown.parse_document("- item\n  - [ ] task\n## Head\n1. one\npara")
+    assert caret_in_list_marker(doc[0], 0)
+    assert caret_in_list_marker(doc[0], 1)
+    // at the content start
+    assert !caret_in_list_marker(doc[0], 2)
+    // in the indent
+    assert caret_in_list_marker(doc[1], 0)
+    assert caret_in_list_marker(doc[1], 7)
+    assert !caret_in_list_marker(doc[1], 8)
+    // headings are not lists
+    assert !caret_in_list_marker(doc[2], 0)
+    assert caret_in_list_marker(doc[3], 2)
+    assert !caret_in_list_marker(doc[3], 3)
+    assert !caret_in_list_marker(doc[4], 0)
+}
+
+test "format state reflects the caret line and span" {
+    let doc = markdown.parse_document("## Title\nsome **bold** and `code`\n> q\n- [ ] t")
+    assert format_state(doc[0], 4).heading == .Some(2)
+    let bold = format_state(doc[1], 8)
+    assert bold.bold && !bold.code && bold.heading is .None
+    assert format_state(doc[1], 21).code
+    assert format_state(doc[1], 1) == FormatState {}
+    assert format_state(doc[2], 2).quote
+    assert format_state(doc[3], 7).list == .Some(.Task)
+}
+
+test "calc input drops markers and ignores code" {
+    let lines: Vec<str> = ["# Trip", "- hotel 3 * 80", "", "---", "```", "1 + 1", "```", "2 + 2"]
+    let doc = markdown.parse_document("# Trip\n- hotel 3 * 80\n\n---\n```\n1 + 1\n```\n2 + 2")
+    assert calc_input(lines[0], doc[0]) == (CalcKind.Heading, "Trip")
+    assert calc_input(lines[1], doc[1]) == (CalcKind.Math, "hotel 3 * 80")
+    assert calc_input(lines[2], doc[2]) == (CalcKind.Math, "")
+    for i in 3..7 { assert calc_input(lines[i], doc[i]) == (CalcKind.Ignore, "") }
+    assert calc_input(lines[7], doc[7]) == (CalcKind.Math, "2 + 2")
+    // Styling of an older, longer text: clamped to the line.
+    assert calc_input("- h", doc[1]) == (CalcKind.Math, "h")
+}
+
+test "the caret reveals markers fences and backticks around it" {
+    let b = buf("- it|em\n```\nx\n```\nsay `hi`")
+    let doc = markdown.parse_document(b.text())
+    let blocks = markdown.code_blocks(doc)
+    assert b.caret_context(doc, blocks) == CaretContext {}
+    b.move_to(1, false)
+    assert b.caret_context(doc, blocks) == CaretContext { raw_marker: .Some(0) }
+    b.move_to(12, false)
+    assert b.caret_context(doc, blocks) == CaretContext { code_open: .Some(1) }
+    b.move_doc_end(false)
+    assert b.caret_context(doc, blocks) == CaretContext { code_span: .Some(SpanRef { line: 4, index: 0 }) }
+    assert b.code_body(blocks[0]) == "x"
+}

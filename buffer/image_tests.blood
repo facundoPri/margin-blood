@@ -1,0 +1,156 @@
+/// Image lines act as one unit for the caret and for edits.
+namespace buffer
+
+/// [[buf]] where `a.png` is drawn as a picture.
+priv fn img(spec: str) -> Buffer {
+    let b = buf(spec)
+    let shown: Set<str> = Set.new()
+    let _ = shown.insert("a.png")
+    b.set_shown_images(move shown)
+    b
+}
+
+// ---- image lines: one unit for the caret and for edits ----
+
+test "a reference to a missing file edits as text" {
+    // `b.png` is not drawn (missing file, typo): its path can be fixed.
+    let b = img("![](b.pn|g)\nnext")
+    b.move_left(false)
+    assert show(b) == "![](b.p|ng)\nnext"
+    b.backspace()
+    type_text(mut b, "x")
+    assert show(b) == "![](b.x|ng)\nnext"
+    b.move_to("![](b.xng)".len(), false)
+    b.delete_forward()
+    assert show(b) == "![](b.xng)|next"
+}
+
+test "arrows step over an image line as one unit" {
+    let b = img("ab\n|![](a.png){width=300}\ncd")
+    b.move_right(false)
+    assert show(b) == "ab\n![](a.png){width=300}|\ncd"
+    b.move_right(false)
+    assert show(b) == "ab\n![](a.png){width=300}\n|cd"
+    b.move_left(false)
+    assert show(b) == "ab\n![](a.png){width=300}|\ncd"
+    b.move_left(false)
+    assert show(b) == "ab\n|![](a.png){width=300}\ncd"
+    b.move_left(false)
+    assert show(b) == "ab|\n![](a.png){width=300}\ncd"
+    b.move_right(true)
+    b.move_right(true)
+    assert show(b) == "ab«\n![](a.png){width=300}»\ncd"
+}
+
+test "word motion treats an image line as one word" {
+    let b = img("ab|\n![](a.png)\ncd")
+    b.move_word_right(false)
+    assert show(b) == "ab\n|![](a.png)\ncd"
+    b.move_word_right(false)
+    assert show(b) == "ab\n![](a.png)|\ncd"
+    b.move_word_right(false)
+    assert show(b) == "ab\n![](a.png)\ncd|"
+    let b = img("ab\n![](a.png)\n|cd")
+    b.move_word_left(false)
+    assert show(b) == "ab\n![](a.png)|\ncd"
+    b.move_word_left(false)
+    assert show(b) == "ab\n|![](a.png)\ncd"
+}
+
+test "the caret never lands inside an image source" {
+    let b = img("![](a.png){width=300}")
+    b.move_to(3, false)
+    assert b.cursor() == 0
+    b.move_to(18, false)
+    assert b.cursor() == b.len()
+    b.set_selection(2, 19)
+    assert b.selection() == range(0, b.len())
+    // A missing piece of the reference is ordinary text.
+    let b = img("![](a.png")
+    b.move_to(3, false)
+    assert b.cursor() == 3
+}
+
+test "backspace deletes a whole image line from its edges" {
+        // Empty lines around it go away first.
+    let cases: Vec<(str, str)> = [
+        ("ab\n![](a.png)|\ncd", "ab|\ncd"),
+        ("ab\n|![](a.png)\ncd", "ab|\ncd"),
+        ("![](a.png)\n|cd", "|cd"),
+        ("![](a.png)|", "|"),
+        ("\n|![](a.png)", "|![](a.png)"),
+        ("![](a.png)\n|", "![](a.png)|"),
+        ("|![](a.png)", "|![](a.png)"),
+    ]
+    for i in 0..cases.len() {
+        let b = img(cases[i].0)
+        b.backspace()
+        assert show(b) == cases[i].1
+    }
+    let b = img("ab\n![](a.png)|\ncd")
+    b.delete_word_backward()
+    // ⌥⌫
+    assert show(b) == "ab|\ncd"
+    let b = img("ab\n![](a.png)|\ncd")
+    b.delete_to_line_start()
+    // ⌘⌫
+    assert show(b) == "ab|\ncd"
+    b.undo()
+    assert b.text() == "ab\n![](a.png)\ncd"
+}
+
+test "delete forward deletes a whole image line from its edges" {
+    let cases: Vec<(str, str)> = [
+        ("ab\n|![](a.png)\ncd", "ab\n|cd"),
+        ("ab\n![](a.png)|\ncd", "ab|\ncd"),
+        ("ab|\n![](a.png)", "ab|"),
+        ("|![](a.png)", "|"),
+        ("![](a.png)|\n\ncd", "![](a.png)|\ncd"),
+        ("|\n![](a.png)", "|![](a.png)"),
+        ("![](a.png)|", "![](a.png)|"),
+    ]
+    for i in 0..cases.len() {
+        let b = img(cases[i].0)
+        b.delete_forward()
+        assert show(b) == cases[i].1
+    }
+}
+
+test "typing on an image line opens a line beside it" {
+    let b = img("ab\n![](a.png)|\ncd")
+    type_text(mut b, "xy")
+    assert show(b) == "ab\n![](a.png)\nxy|\ncd"
+    b.undo()
+    b.undo()
+    assert b.text() == "ab\n![](a.png)\ncd"
+
+    let b = img("|![](a.png)")
+    type_text(mut b, "x")
+    assert show(b) == "x|\n![](a.png)"
+    b.undo()
+    // one undo step
+    assert b.text() == "![](a.png)"
+
+    let b = img("![](a.png)|")
+    b.newline()
+    assert show(b) == "![](a.png)\n|"
+    let b = img("|![](a.png)")
+    b.newline()
+    assert show(b) == "\n|![](a.png)"
+
+    let b = img("![](a.png)|")
+    b.indent()
+    // Tab leaves the source alone
+    assert show(b) == "![](a.png)|"
+
+    let b = img("![](a.png)|")
+    b.replace_and_mark(.None, "か", .None)
+    assert show(b) == "![](a.png)\nか|"
+    assert b.marked_range() == .Some(range(11, 14))
+    b.replace_and_mark(.None, "かな", .None)
+    b.unmark()
+    assert show(b) == "![](a.png)\nかな|"
+    b.undo()
+    // the composition and its line: one step
+    assert show(b) == "![](a.png)|"
+}

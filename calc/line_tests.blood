@@ -1,0 +1,45 @@
+namespace calc
+
+/// `s` with each run of spaces as one.
+priv fn squeeze(s: str) -> str {
+    let out: str = ""
+    for word in s.split(" ") {
+        if word.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    out
+}
+
+test "comments" {
+    let cases: [(str, str)] = [
+        ("5 + 5 // note", "5 + 5"),
+        ("// all comment", ""),
+        ("https://example.com", "https://example.com"),
+        ("5 \"apples\" + 3", "5 + 3"),
+        ("5 “apples” + 3", "5 + 3"),
+        ("5 \"open", "5"),
+    ]
+    for (src, want) in cases { assert squeeze(strip_comments(src)) == want }
+}
+
+test "labels" {
+    let cases: [(str, str)] = [
+        ("Rent: 1200", " 1200"),
+        ("Rent:", ""),
+        ("10:30", "10:30"),
+        ("http://x.y", "http://x.y"),
+        ("a = b: 3", "a = b: 3"),
+        ("plain 5", "plain 5"),
+    ]
+    for (src, want) in cases { assert src[label_end(src)..] == want }
+}
+
+test "variable names" {
+    let house: Vec<str> = ["house", "rent"]
+    let phone: Vec<str> = ["iphone", "15"]
+    assert variable_name("House Rent ") == .Some(house)
+    assert variable_name("iPhone 15") == .Some(phone)
+    let bad: [str] = ["15 x", "rent in paris", "a-b", "  "]
+    for src in bad { assert variable_name(src) is .None }
+}

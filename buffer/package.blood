@@ -1,0 +1,6 @@
+/// `buffer`: the note editor's text model and the view logic that needs no window.
+Package {
+    name: "buffer"
+    caps: []
+    deps: [Dep { name: "markdown" }]
+}

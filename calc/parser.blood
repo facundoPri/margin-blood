@@ -1,0 +1,571 @@
+/// Recursive-descent parser that evaluates as it parses.
+///
+/// Grammar, loosest binding first:
+///
+///     line      := expr  |  expr ('in'|'to'|'as'|'into') target  |  expr 'of what is' expr
+///     target    := unit-expr | 'hex' | 'bin' | 'oct' | 'sci' | 'dec' | ['a'] '%' ['of' expr]
+///     expr      := percent (('+'|'-'|'plus'|'minus') percent)*
+///     percent   := product (('of'|'on'|'off') product)*
+///     product   := implicit (('*'|'/'|'mod'|'%'|'times'|'multiplied by'|'divided by'|'per') implicit)*
+///     implicit  := unary (power | implicit)*  -- juxtaposition: 2(3), 2pi, 5 km; a number after
+///                                             -- a measured number is a mixed part (5 ft 3 in);
+///                                             -- a last `in` after a unit is left unparsed
+///     unary     := ('-'|'+') unary | power
+///     power     := postfix ['^' unary]
+///     postfix   := primary ('!' | '%' | '°' | '°C' | '²' | '³')*
+///     primary   := number [scale] | '(' expr ')' | currency [power] | 'root' unary unary | word
+namespace calc
+
+priv struct Variable {
+    /// Lower-case words of the name.
+    words: Vec<str>
+    value: Value
+}
+
+/// One line's tokens and the document state it can see.
+@derive(Copy)
+priv struct Ctx {
+    toks: view Vec<Token>
+    rates: view Rates
+    vars: view Vec<Variable>
+    /// Non-percent results of the current block, for `sum`/`avg`/`count`.
+    block: view Vec<Value>
+    prev: view Option<Value>
+}
+
+priv struct Outcome {
+    value: Value
+    format: Format
+    /// The line used `sum`/`avg`/`count`; such lines stay out of the block.
+    aggregate: bool
+}
+
+@derive(Copy)
+priv struct Flags {
+    /// Saw a number, constant, variable, function or aggregate. Lines made only of unit words
+    /// (`Minutes`, `in`) are prose.
+    has_value: bool = false
+    aggregate: bool = false
+}
+
+priv fn Flags.merge(a: Flags, b: Flags) -> Flags {
+    Flags { has_value: a.has_value || b.has_value, aggregate: a.aggregate || b.aggregate }
+}
+
+/// A value and what it took to compute it.
+priv struct Parsed {
+    value: Value
+    flags: Flags
+}
+
+priv enum Target {
+    To(Unit)
+    As(Format)
+    /// `as %`.
+    Percent
+    /// `as % of base`.
+    PercentOf(Parsed)
+}
+
+priv fn Ctx.word_is(c: Ctx, i: u64, w: str) -> bool {
+    i < c.toks.len() && c.toks[i].tok == .Word && c.toks[i].lower == w
+}
+
+/// Evaluates one line's tokens.
+priv fn evaluate_line(c: Ctx) -> Option<Outcome> {
+    let n = c.toks.len()
+    let depths = depths(c.toks)
+
+    // `p% of what is x`
+    for i in 0..n {
+        if depths[i] == 0 && c.word_is(i, "of") && c.word_is(i + 1, "what") && c.word_is(i + 2, "is") {
+            let pct = full(c, 0, i)?
+            let whole = full(c, i + 3, n)?
+            let .Pct(p) = pct.value else { return .None }
+            let .Qty(x) = whole.value else { return .None }
+            let value = finite(Value.qty(x.v / nonzero(p)?, x.unit))?
+            return outcome(value, .Normal, pct.flags.merge(whole.flags))
+        }
+    }
+
+    // `expr in target`: the first keyword whose right side is a whole target.
+    for i in 1..n {
+        let is_in = c.word_is(i, "in")
+        if depths[i] != 0 || !(is_in || c.word_is(i, "to") || c.word_is(i, "as") || c.word_is(i, "into")) { continue }
+        let .Some(target) = parse_target(c, i + 1) else { continue }
+        let .Some(left) = full(c, 0, i) else { continue }
+        return convert_to(left, target, is_in)
+    }
+
+    let all = full(c, 0, n)?
+    outcome(all.value, .Normal, all.flags)
+}
+
+priv fn convert_to(left: Parsed, target: Target, is_in: bool) -> Option<Outcome> {
+    match target {
+        .To(unit) => {
+            let .Qty(q) = left.value else { return .None }
+            // `5 in cm`: a bare number before `in` and a length after it reads as inches, not as
+            // "5 converted to cm".
+            let inches = is_in && q.unit.is_none() && unit.dim() == length()
+            let v = if inches { convert(Quantity { v: q.v, unit: Unit.single(.Def(.Inch), 1) }, unit)? } else { convert(q, unit)? }
+            outcome(finite(Value.qty(v, unit))?, .Normal, left.flags)
+        }
+        .As(format) => outcome(left.value, format, left.flags)
+        .Percent => match left.value {
+            .Pct(_) => outcome(left.value, .Normal, left.flags)
+            .Qty(_) => outcome(.Pct(left.value.plain()?), .Normal, left.flags)
+        }
+        .PercentOf(base) => {
+            let ratio = match left.value {
+                .Qty(a) => {
+                    let .Qty(b) = base.value else { return .None }
+                    let bv = if a.unit.is_none() && !b.unit.is_none() { return .None } else { convert(b, a.unit)? }
+                    a.v / nonzero(bv)?
+                }
+                .Pct(a) => {
+                    let .Pct(b) = base.value else { return .None }
+                    a / nonzero(b)?
+                }
+            }
+            outcome(finite(.Pct(ratio))?, .Normal, left.flags.merge(base.flags))
+        }
+    }
+}
+
+priv fn outcome(value: Value, format: Format, flags: Flags) -> Option<Outcome> {
+    if flags.has_value { .Some(Outcome { value: value.clone(), format, aggregate: flags.aggregate }) } else { .None }
+}
+
+/// The parenthesis depth of each token.
+priv fn depths(toks: Vec<Token>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let depth: i64 = 0
+    for t in toks {
+        let before = depth
+        if t.tok == .LParen { depth += 1 }
+        if t.tok == .RParen { depth -= 1 }
+        out.push(std.num.min<i64>(before, depth))
+    }
+    out
+}
+
+/// Parses all of `toks[start..end]` as one expression.
+priv fn full(c: Ctx, start: u64, end: u64) -> Option<Parsed> {
+    let p = Parser { pos: start, start, end }
+    let value = p.expr(c)?
+    if p.pos == end { .Some(Parsed { value, flags: p.flags }) } else { .None }
+}
+
+/// Parses everything from `start` as a conversion target.
+priv fn parse_target(c: Ctx, start: u64) -> Option<Target> {
+    let n = c.toks.len()
+    if start >= n { return .None }
+    if start + 1 == n && c.toks[start].tok == .Word && Format.from_word(c.toks[start].lower) is .Some(f) { return .Some(.As(f)) }
+    let i = if start + 1 < n && c.word_is(start, "a") { start + 1 } else { start }
+    if c.toks[i].tok == .Percent || c.word_is(i, "percent") {
+        if i + 1 == n { return .Some(.Percent) }
+        if !c.word_is(i + 1, "of") { return .None }
+        return .Some(.PercentOf(full(c, i + 2, n)?))
+    }
+    let p = Parser { pos: start, start, end: n }
+    let unit = p.unit_expr(c)?
+    if p.pos == n { .Some(.To(unit)) } else { .None }
+}
+
+/// A cursor over `toks[start..end]`.
+@derive(Copy)
+priv struct Parser {
+    pos: u64
+    start: u64
+    end: u64
+    flags: Flags = Flags {}
+}
+
+priv fn Parser.tok(p: Parser, c: Ctx, i: u64) -> Option<Tok> { if i < p.end { .Some(c.toks[i].tok) } else { .None } }
+
+priv fn Parser.is_tok(p: Parser, c: Ctx, i: u64, tok: Tok) -> bool { i < p.end && c.toks[i].tok == tok }
+
+priv fn Parser.is_num(p: Parser, c: Ctx, i: u64) -> bool { p.tok(c, i) is .Some(t) && t is .Num(_) }
+
+priv fn Parser.is_word(p: Parser, c: Ctx, i: u64, w: str) -> bool { i < p.end && c.word_is(i, w) }
+
+priv fn Parser.eat(mut p: Parser, c: Ctx, tok: Tok) -> bool {
+    let hit = p.is_tok(c, p.pos, tok)
+    if hit { p.pos += 1 }
+    hit
+}
+
+priv fn Parser.eat_word(mut p: Parser, c: Ctx, w: str) -> bool {
+    let hit = p.is_word(c, p.pos, w)
+    if hit { p.pos += 1 }
+    hit
+}
+
+priv fn Parser.eat_words(mut p: Parser, c: Ctx, a: str, b: str) -> bool {
+    let hit = p.is_word(c, p.pos, a) && p.is_word(c, p.pos + 1, b)
+    if hit { p.pos += 2 }
+    hit
+}
+
+/// Whether `toks[i]` can begin an operand (used for `%` and juxtaposition).
+priv fn Parser.operand_start(p: Parser, c: Ctx, i: u64) -> bool {
+    let .Some(t) = p.tok(c, i) else { return false }
+    match t {
+        .Num(_) | .LParen | .Currency(_) => true
+        .Word => !is_operator_word(c.toks[i].lower)
+        _ => false
+    }
+}
+
+priv fn Parser.expr(mut p: Parser, c: Ctx) -> Option<Value> {
+    let lhs = p.percent_expr(c)?
+    loop {
+        let subtract = if p.eat(c, .Plus) || p.eat_word(c, "plus") {
+            false
+        } else if p.eat(c, .Minus) || p.eat_word(c, "minus") {
+            true
+        } else {
+            return .Some(lhs)
+        }
+        let rhs = p.percent_expr(c)?
+        lhs = add(lhs, rhs, subtract)?
+    }
+}
+
+priv fn Parser.percent_expr(mut p: Parser, c: Ctx) -> Option<Value> {
+    let lhs = p.product(c)?
+    loop {
+        let op: PercentOp = if p.eat_word(c, "of") {
+            .Of
+        } else if p.eat_word(c, "on") {
+            .On
+        } else if p.eat_word(c, "off") {
+            .Off
+        } else {
+            return .Some(lhs)
+        }
+        let rhs = p.product(c)?
+        lhs = apply_percent(lhs, op, rhs)?
+    }
+}
+
+priv fn Parser.product(mut p: Parser, c: Ctx) -> Option<Value> {
+    let lhs = p.implicit(c)?
+    loop {
+        if p.eat(c, .Star) || p.eat_word(c, "times") || p.eat_words(c, "multiplied", "by") {
+            let rhs = p.implicit(c)?
+            lhs = mul(lhs, rhs)?
+        } else if p.eat(c, .Slash) || p.eat_words(c, "divided", "by") || p.eat_words(c, "divide", "by") || p.eat_word(c, "per") {
+            let rhs = p.implicit(c)?
+            lhs = div(lhs, rhs)?
+        } else if p.eat_word(c, "mod") || (p.operand_start(c, p.pos + 1) && p.eat(c, .Percent)) {
+            let rhs = p.implicit(c)?
+            lhs = rem(lhs, rhs)?
+        } else {
+            return .Some(lhs)
+        }
+    }
+}
+
+/// Juxtaposition binds tighter than `*` and `/`, so `100 km / 2 h` is `(100 km) / (2 h)`. The
+/// right side never starts with a number, so `2 3` and `Day 2` are not products; a number after
+/// a measured number is a mixed quantity instead (`5 ft 3 in`). A trailing `in` after a value
+/// with a unit is a conversion still being typed, not inches.
+priv fn Parser.implicit(mut p: Parser, c: Ctx) -> Option<Value> {
+    let first = p.pos
+    while p.is_tok(c, first, .Minus) || p.is_tok(c, first, .Plus) { first += 1 }
+    let numeric = p.is_num(c, first)
+    let lhs = p.unary(c)?
+    loop {
+        if p.is_num(c, p.pos) {
+            if !numeric { return .Some(lhs) }
+            let .Some(sum) = p.mixed(c, lhs) else { return .Some(lhs) }
+            lhs = sum
+        } else if p.operand_start(c, p.pos) && !p.dangling_in(c, lhs) {
+            let rhs = p.power(c)?
+            lhs = mul(lhs, rhs)?
+        } else {
+            return .Some(lhs)
+        }
+    }
+}
+
+/// The smaller part of a mixed quantity at `pos` (`3 in` after `5 ft`), added to `lhs` in
+/// `lhs`'s unit. Rewinds and gives `.None` otherwise.
+priv fn Parser.mixed(mut p: Parser, c: Ctx, lhs: Value) -> Option<Value> {
+    let .Qty(a) = lhs else { return .None }
+    let (pos, flags) = (p.pos, p.flags)
+    if p.implicit(c) is .Some(rhs) {
+        if rhs is .Qty(b) && b.v >= 0.0 && a.unit.takes_part(b.unit) {
+            if add(lhs, rhs, a.v < 0.0) is .Some(sum) { return .Some(sum) }
+        }
+    }
+    p.pos = pos
+    p.flags = flags
+    .None
+}
+
+/// `in` as the last token right after a value that already has a unit (`5 kg in`): an
+/// unfinished conversion, so it must not read as inches.
+priv fn Parser.dangling_in(p: Parser, c: Ctx, lhs: Value) -> bool {
+    p.pos + 1 == p.end && c.word_is(p.pos, "in") && lhs.plain() is .None
+}
+
+/// Whether `pos` begins an operand rather than continuing one, so a currency there may prefix
+/// its amount (`USD 100`, `2 * $3`) while `5 USD 100` stays prose.
+priv fn Parser.prefix_position(p: Parser, c: Ctx) -> bool {
+    if p.pos == p.start { return true }
+    let prev: view Token = c.toks[p.pos - 1]
+    match prev.tok {
+        .Plus | .Minus | .Star | .Slash | .Caret | .LParen | .Comma => true
+        .Word => is_operator_word(prev.lower) || is_function(prev.lower)
+        _ => false
+    }
+}
+
+/// A currency's amount when it is written before the number (`$5`, `USD 100`, `eur 1k`);
+/// otherwise one unit of it.
+priv fn Parser.currency(mut p: Parser, c: Ctx, unit: Unit, prefix: bool) -> Option<Value> {
+    let one = Value.qty(1.0, unit)
+    if prefix && (p.is_num(c, p.pos) || p.is_tok(c, p.pos, .LParen)) {
+        let amount = p.power(c)?
+        return mul(amount, one)
+    }
+    .Some(one)
+}
+
+priv fn Parser.unary(mut p: Parser, c: Ctx) -> Option<Value> {
+    if p.eat(c, .Minus) {
+        let v = p.unary(c)?
+        return .Some(neg(v))
+    }
+    if p.eat(c, .Plus) { return p.unary(c) }
+    p.power(c)
+}
+
+priv fn Parser.power(mut p: Parser, c: Ctx) -> Option<Value> {
+    let base = p.postfix(c)?
+    if p.eat(c, .Caret) {
+        let exp = p.unary(c)?
+        return pow(base, exp)
+    }
+    .Some(base)
+}
+
+priv fn Parser.postfix(mut p: Parser, c: Ctx) -> Option<Value> {
+    let v = p.primary(c)?
+    loop {
+        let .Some(t) = p.tok(c, p.pos) else { return .Some(v) }
+        match t {
+            .Bang => {
+                p.pos += 1
+                v = factorial(v)?
+            }
+            .Percent => {
+                if p.operand_start(c, p.pos + 1) { return .Some(v) }
+                p.pos += 1
+                v = percent(v)?
+            }
+            .Degree => {
+                let found = unit_phrase(c.toks, p.pos, p.end)?
+                p.pos += found.len
+                v = mul(v, Value.qty(1.0, found.unit))?
+            }
+            .Sup(n) => {
+                p.pos += 1
+                v = pow(v, Value.num(n.to_f64()))?
+            }
+            _ => return .Some(v)
+        }
+    }
+}
+
+priv fn Parser.primary(mut p: Parser, c: Ctx) -> Option<Value> {
+    match p.tok(c, p.pos)? {
+        .Num(n) => {
+            p.pos += 1
+            p.flags.has_value = true
+            if p.is_tok(c, p.pos, .Word) && scale(c.toks[p.pos]) is .Some(by) {
+                p.pos += 1
+                return .Some(Value.num(n * by))
+            }
+            .Some(Value.num(n))
+        }
+        .LParen => {
+            p.pos += 1
+            let v = p.expr(c)?
+            if p.eat(c, .RParen) { .Some(v) } else { .None }
+        }
+        .Currency(code) => {
+            let prefix = p.prefix_position(c)
+            p.pos += 1
+            let unit = currency_unit(code.to_str(), c.rates)?
+            p.currency(c, unit, prefix)
+        }
+        .Word => p.word(c)
+        _ => .None
+    }
+}
+
+/// Takes the word at `pos` as the constant or aggregate `v`.
+priv fn Parser.take(mut p: Parser, v: f64) -> Option<Value> {
+    p.pos += 1
+    p.flags.has_value = true
+    .Some(Value.num(v))
+}
+
+priv fn Parser.word(mut p: Parser, c: Ctx) -> Option<Value> {
+    if p.variable(c) is .Some(v) {
+        p.flags.has_value = true
+        return .Some(v)
+    }
+    let word: view str = c.toks[p.pos].text
+    let lower: view str = c.toks[p.pos].lower
+    if is_function(lower) {
+        let parens = p.is_tok(c, p.pos + 1, .LParen)
+        // `min` alone is minutes.
+        if parens || (lower != "min" && lower != "max") {
+            p.pos += 1
+            p.flags.has_value = true
+            let args: Vec<Value> = []
+            if parens {
+                p.pos += 1
+                args.push(p.expr(c)?)
+                while p.eat(c, .Comma) { args.push(p.expr(c)?) }
+                if !p.eat(c, .RParen) { return .None }
+            } else {
+                args.push(p.unary(c)?)
+                // `root 3 27`: the degree, then the radicand.
+                if lower == "root" { args.push(p.unary(c)?) }
+            }
+            return call(lower, args)
+        }
+    }
+    match lower {
+        "pi" | "π" => return p.take(PI)
+        "tau" | "τ" => return p.take(2.0 * PI)
+        "prev" | "ans" => {
+            p.pos += 1
+            p.flags.has_value = true
+            return c.prev.to_owned()
+        }
+        "sum" | "total" => {
+            p.flags.aggregate = true
+            let sum = block_sum(c.block)?
+            p.take(0.0)
+            return .Some(sum)
+        }
+        "avg" | "average" | "mean" => {
+            if c.block.is_empty() { return .None }
+            p.flags.aggregate = true
+            let mean = div(block_sum(c.block)?, Value.num(c.block.len().to_f64()))?
+            p.take(0.0)
+            return .Some(mean)
+        }
+        "count" => {
+            p.flags.aggregate = true
+            return p.take(c.block.len().to_f64())
+        }
+        _ => {}
+    }
+    if word == "e" { return p.take(2.718281828459045) }
+    let prefix = p.prefix_position(c)
+    let unit = p.unit_atom(c)?
+    if unit.currency() is .Some(_) { return p.currency(c, unit, prefix) }
+    .Some(Value.qty(1.0, unit))
+}
+
+/// The longest user variable whose words match the tokens at `pos`.
+priv fn Parser.variable(mut p: Parser, c: Ctx) -> Option<Value> {
+    let best: u64 = 0
+    let found: u64 = 0
+    for i in 0..c.vars.len() {
+        let words: view Vec<str> = c.vars[i].words
+        if words.len() > best && p.matches(c, words) {
+            best = words.len()
+            found = i
+        }
+    }
+    if best == 0 { return .None }
+    p.pos += best
+    .Some(c.vars[found].value.clone())
+}
+
+priv fn Parser.matches(p: Parser, c: Ctx, words: Vec<str>) -> bool {
+    for k in 0..words.len() {
+        let i = p.pos + k
+        if !p.is_tok(c, i, .Word) && !p.is_num(c, i) { return false }
+        if c.toks[i].lower != words[k] { return false }
+    }
+    true
+}
+
+/// A unit phrase, a currency code or name, or a currency symbol.
+priv fn Parser.unit_atom(mut p: Parser, c: Ctx) -> Option<Unit> {
+    if p.tok(c, p.pos)? is .Currency(code) {
+        p.pos += 1
+        return currency_unit(code.to_str(), c.rates)
+    }
+    if unit_phrase(c.toks, p.pos, p.end) is .Some(found) {
+        p.pos += found.len
+        return .Some(found.unit)
+    }
+    if !p.is_tok(c, p.pos, .Word) { return .None }
+    let unit = currency_word(c.toks[p.pos], c.rates)?
+    p.pos += 1
+    .Some(unit)
+}
+
+/// A conversion target unit: `km`, `m/s`, `km per h`, `m^2`, `USD/h`.
+priv fn Parser.unit_expr(mut p: Parser, c: Ctx) -> Option<Unit> {
+    let unit = p.unit_term(c)?
+    loop {
+        let sign: i8 = if p.eat(c, .Slash) || p.eat_word(c, "per") {
+            -1
+        } else if p.eat(c, .Star) {
+            1
+        } else {
+            return .Some(unit)
+        }
+        let term = p.unit_term(c)?
+        unit = unit.combine(term, sign)?
+    }
+}
+
+priv fn Parser.unit_term(mut p: Parser, c: Ctx) -> Option<Unit> {
+    let unit = p.unit_atom(c)?
+    if p.eat(c, .Caret) {
+        let .Num(n) = p.tok(c, p.pos)? else { return .None }
+        p.pos += 1
+        if n.fract() != 0.0 || n < 1.0 || n > 9.0 { return .None }
+        return unit.powi(n.to_i8())
+    }
+    if p.tok(c, p.pos) is .Some(t) && t is .Sup(n) {
+        p.pos += 1
+        return unit.powi(n)
+    }
+    .Some(unit)
+}
+
+/// Scale words after a number: `5k`, `2 thousand`, `1.5M`, `3 billion`.
+/// `K` is kelvin and `m` is metres, so only `k` and `M` are symbols.
+priv fn scale(t: Token) -> Option<f64> {
+    if t.text == "k" { return .Some(1e3) }
+    if t.text == "M" { return .Some(1e6) }
+    match t.lower {
+        "thousand" => .Some(1e3)
+        "million" | "mn" => .Some(1e6)
+        "billion" | "bn" => .Some(1e9)
+        "trillion" => .Some(1e12)
+        _ => .None
+    }
+}
+
+/// Sum of the block in the first entry's unit; `.None` when units are incompatible.
+priv fn block_sum(block: Vec<Value>) -> Option<Value> {
+    if block.is_empty() { return .Some(Value.num(0.0)) }
+    let sum = block[0].clone()
+    for i in 1..block.len() { sum = add(sum, block[i], false)? }
+    .Some(sum)
+}

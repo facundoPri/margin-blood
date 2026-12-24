@@ -1,0 +1,5 @@
+/// `markdown`: the line classifier and inline spans behind live markdown styling. Pure.
+Package {
+    name: "markdown"
+    caps: []
+}

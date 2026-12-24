@@ -1,0 +1,124 @@
+namespace gore
+
+/// Droplets waiting for the next frame, and the dice that shape them. Same seed, same mess.
+pub struct Spatter {
+    drops: Vec<gore.Drop>
+    seed: u64
+    /// 0 to 1, from the Intensity setting: how many droplets and how large.
+    intensity: f32 = 0.6
+}
+
+/// No more than a frame's worth of upload; more than this at once is a red screen anyway.
+pub const MAX_QUEUED: u64 = 1600
+
+pub fn Spatter.new(seed: u64, intensity: f32) -> Spatter {
+    Spatter { drops: [], seed: seed | 1, intensity: std.f32.clamp(intensity, 0.0, 1.0) }
+}
+
+/// 0 to 1.
+pub fn Spatter.roll(mut s: Spatter) -> f32 {
+    let x: u64 = s.seed
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    s.seed = x
+    (x >> 40).to_f32() / 16777216.0
+}
+
+fn between(mut s: gore.Spatter, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * s.roll() }
+
+pub fn Spatter.push(mut s: Spatter, drop: gore.Drop) {
+    if s.drops.len() < gore.MAX_QUEUED { s.drops.push(drop) }
+}
+
+fn scaled(s: gore.Spatter, n: f32) -> u64 {
+    (n * (0.35 + 1.1 * s.intensity)).to_u64()
+}
+
+/// An impact at a point: a dense core, a crown of droplets thrown outward and a few long streaks.
+/// `dx`, `dy` is the direction of the blow, `0, 0` for one from straight ahead.
+pub fn Spatter.burst(mut s: Spatter, x: f32, y: f32, power: f32, dx: f32, dy: f32) {
+    let size: f32 = std.f32.sqrt(power) * (0.7 + 0.5 * s.intensity)
+    for _ in 0..gore.scaled(s, 5.0 + 9.0 * power) {
+        let r: f32 = gore.between(mut s, 1.4, 3.6) * size
+        let ax: f32 = gore.between(mut s, - 1.0, 1.0) * 6.0 * size
+        let ay: f32 = gore.between(mut s, - 1.0, 1.0) * 5.0 * size
+        s.push(gore.Drop { x: x + ax, y: y + ay, vx: dx * 60.0 + ax * 4.0, vy: dy * 60.0 + ay * 4.0, z: 6.0, vz: - 160.0, radius: r })
+    }
+    for _ in 0..gore.scaled(s, 26.0 + 60.0 * power) {
+        let turn: f32 = gore.between(mut s, 0.0, std.f32.TAU)
+        let roll: f32 = s.roll()
+        let speed: f32 = (30.0 + 430.0 * roll * roll) * size
+        let tiny: f32 = s.roll()
+        let r: f32 = (0.5 + 2.3 * tiny * tiny * tiny * tiny) * (0.8 + 0.3 * size)
+        let vx: f32 = gore.cos(turn) * speed + dx * speed * 1.4
+        let vy: f32 = gore.sin(turn) * speed + dy * speed * 1.4 - 40.0
+        let z: f32 = gore.between(mut s, 6.0, 40.0)
+        let vz: f32 = gore.between(mut s, - 220.0, 90.0)
+        s.push(gore.Drop { x, y, vx, vy, z, vz, radius: r })
+    }
+}
+
+/// A cut along a line of text, as deep as `power`: it opens left to right and weeps.
+pub fn Spatter.slash(mut s: Spatter, x0: f32, x1: f32, y: f32, power: f32) {
+    let width: f32 = std.f32.max(x1 - x0, 8.0)
+    let n: u64 = gore.scaled(s, 10.0 + width * 0.30 * power)
+    for i in 0..n {
+        let t: f32 = (i.to_f32() + s.roll()) / n.to_f32()
+        // Height off the glass is delay: the right end of the cut lands last.
+        let z: f32 = 4.0 + 90.0 * t
+        let wobble: f32 = gore.between(mut s, - 1.0, 1.0)
+        let thin: f32 = 1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0)
+        let r: f32 = (0.9 + 1.3 * thin * s.roll()) * (0.7 + 0.5 * power)
+        s.push(gore.Drop { x: x0 + width * t, y: y + wobble * 1.2 - 3.0 * t, vx: 40.0, vy: 0.0, z, vz: - 420.0, radius: r })
+    }
+    for _ in 0..gore.scaled(s, 14.0 * power) {
+        let up: f32 = gore.between(mut s, - 190.0, 60.0)
+        let fast: f32 = gore.between(mut s, 160.0, 520.0)
+        let r: f32 = gore.between(mut s, 0.5, 1.5)
+        s.push(gore.Drop { x: x1, y, vx: fast, vy: up, z: 20.0, vz: - 40.0, radius: r })
+    }
+}
+
+/// Text that was cut out bleeds from where it stood.
+pub fn Spatter.excise(mut s: Spatter, x0: f32, x1: f32, y: f32) {
+    let width: f32 = std.f32.max(x1 - x0, 1.0)
+    for _ in 0..gore.scaled(s, std.f32.min(4.0 + width * 0.45, 260.0)) {
+        let x: f32 = x0 + width * s.roll()
+        let tiny: f32 = s.roll()
+        let r: f32 = 0.6 + 1.9 * tiny * tiny * tiny
+        let vx: f32 = gore.between(mut s, - 70.0, 70.0)
+        let vy: f32 = gore.between(mut s, - 130.0, 70.0)
+        s.push(gore.Drop { x, y: y + gore.between(mut s, - 5.0, 5.0), vx, vy, z: 12.0, vz: gore.between(mut s, - 160.0, 40.0), radius: r })
+    }
+}
+
+/// One slow drop: a negative result weeping, a cursor leaking.
+pub fn Spatter.drip(mut s: Spatter, x: f32, y: f32, radius: f32) {
+    s.push(gore.Drop { x: x + gore.between(mut s, - 1.5, 1.5), y, z: 3.0, vz: - 90.0, radius: radius * gore.between(mut s, 0.8, 1.2) })
+}
+
+/// A curtain from the top edge, for deleting a whole note.
+pub fn Spatter.flood(mut s: Spatter, w: f32) {
+    let step: f32 = std.f32.max(w / 90.0, 5.0)
+    let x: f32 = 0.0
+    while x < w {
+        let r: f32 = gore.between(mut s, 2.6, 6.2)
+        s.push(gore.Drop { x: x + gore.between(mut s, - 3.0, 3.0), y: gore.between(mut s, 0.0, 9.0), vy: 20.0, z: gore.between(mut s, 2.0, 70.0), vz: - 260.0, radius: r })
+        x += step
+    }
+}
+
+/// Takes what is queued; the capacity stays.
+pub fn Spatter.clear(mut s: Spatter) { s.drops.clear() }
+
+pub fn sin(x: f32) -> f32 {
+    // Bhaskara's approximation after folding into half a turn: these angles only aim droplets.
+    let t: f32 = std.f32.rem_euclid(x, std.f32.TAU)
+    let half: f32 = if t > std.f32.PI { t - std.f32.PI } else { t }
+    let p: f32 = half * (std.f32.PI - half)
+    let s: f32 = 16.0 * p / (5.0 * std.f32.PI * std.f32.PI - 4.0 * p)
+    if t > std.f32.PI { - s } else { s }
+}
+
+pub fn cos(x: f32) -> f32 { gore.sin(x + std.f32.HALF_PI) }

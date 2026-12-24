@@ -1,0 +1,113 @@
+/// Built-in functions.
+namespace calc
+
+/// Whether `lower` (a lower-case word) names a built-in function.
+priv fn is_function(lower: str) -> bool {
+    match lower {
+        "sqrt" | "cbrt" | "abs" | "round" | "ceil" | "floor" | "log" | "log2" | "log10" | "ln" | "exp" => true
+        "sin" | "cos" | "tan" | "asin" | "arcsin" | "acos" | "arccos" | "atan" | "arctan" => true
+        "sinh" | "cosh" | "tanh" | "fact" | "factorial" | "min" | "max" | "root" => true
+        _ => false
+    }
+}
+
+priv fn call(name: str, args: Vec<Value>) -> Option<Value> {
+    if name == "min" || name == "max" { return extreme(name == "max", args) }
+    if args.len() == 2 {
+        return match name {
+            "round" => round_to(args[0], args[1].plain()?)
+            "log" => finite(Value.num(args[1].plain()?.ln() / args[0].plain()?.ln()))
+            "root" => root(args[0].plain()?, args[1])
+            _ => .None
+        }
+    }
+    if args.len() != 1 { return .None }
+    let .Qty(q) = args[0] else { return .None }
+    match name {
+        "abs" => finite(Value.qty(q.v.abs(), q.unit))
+        "round" => finite(Value.qty(q.v.round(), q.unit))
+        "ceil" => finite(Value.qty(q.v.ceil(), q.unit))
+        "floor" => finite(Value.qty(q.v.floor(), q.unit))
+        "sqrt" => finite(Value.qty(q.v.sqrt(), q.unit.root(2)?))
+        "cbrt" => finite(Value.qty(q.v.cbrt(), q.unit.root(3)?))
+        "sin" => trig(radians(q)?.sin())
+        "cos" => trig(radians(q)?.cos())
+        "tan" => trig(radians(q)?.tan())
+        "fact" | "factorial" => factorial(args[0])
+        _ => finite(Value.num(scalar(name, args[0].plain()?)?))
+    }
+}
+
+priv fn scalar(name: str, x: f64) -> Option<f64> {
+    match name {
+        "ln" => .Some(x.ln())
+        "log" | "log10" => .Some(x.log10())
+        "log2" => .Some(x.log2())
+        "exp" => .Some(x.exp())
+        "asin" | "arcsin" => .Some(x.asin())
+        "acos" | "arccos" => .Some(x.acos())
+        "atan" | "arctan" => .Some(x.atan())
+        "sinh" => .Some(x.sinh())
+        "cosh" => .Some(x.cosh())
+        "tanh" => .Some(x.tanh())
+        _ => .None
+    }
+}
+
+/// Float noise at the zeros (`sin(pi)` ≈ 1.2e-16) reads as 0.
+priv fn trig(v: f64) -> Option<Value> { finite(Value.num(if v.abs() < 1e-15 { 0.0 } else { v })) }
+
+/// A plain number is already radians; an angle converts to radians.
+priv fn radians(q: Quantity) -> Option<f64> {
+    if q.unit.is_none() { return .Some(q.v) }
+    if q.unit.dim() == angle() { .Some(q.v * q.unit.factor()) } else { .None }
+}
+
+/// `round(x, digits)`.
+priv fn round_to(x: Value, digits: f64) -> Option<Value> {
+    let .Qty(q) = x else { return .None }
+    if digits.fract() != 0.0 || digits.abs() > 15.0 { return .None }
+    let scale = powi(10.0, digits.to_i8())
+    finite(Value.qty((q.v * scale).round() / scale, q.unit))
+}
+
+/// `root(n, x)`: the `n`th root. Odd integer roots of negatives are real (`root(3, -8)` is
+/// `-2`); units need exponents divisible by `n`.
+priv fn root(n: f64, x: Value) -> Option<Value> {
+    let .Qty(q) = x else { return .None }
+    if n == 0.0 { return .None }
+    let whole = n.fract() == 0.0
+    let unit = if q.unit.is_none() {
+        Unit {}
+    } else if whole && n >= 1.0 && n <= 9.0 {
+        q.unit.root(n.to_i8())?
+    } else {
+        return .None
+    }
+    let v = if q.v < 0.0 && whole && n % 2.0 != 0.0 { -(-q.v).pow(1.0 / n) } else { q.v.pow(1.0 / n) }
+    finite(Value.qty(v, unit))
+}
+
+/// `min`/`max`: every argument is compared in the first argument's unit.
+priv fn extreme(max: bool, args: Vec<Value>) -> Option<Value> {
+    if args.is_empty() { return .None }
+    match args[0] {
+        .Pct(first) => {
+            let best = first
+            for a in args {
+                let .Pct(p) = a else { return .None }
+                best = if max { best.max(p) } else { best.min(p) }
+            }
+            finite(.Pct(best))
+        }
+        .Qty(first) => {
+            let best = first.v
+            for a in args {
+                let .Qty(q) = a else { return .None }
+                let v = convert(q, first.unit)?
+                best = if max { best.max(v) } else { best.min(v) }
+            }
+            finite(Value.qty(best, first.unit))
+        }
+    }
+}

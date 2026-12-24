@@ -1,0 +1,596 @@
+/// Physical units: definitions, name lookup and compound units.
+namespace calc
+
+priv const LENGTH: u64 = 0
+priv const MASS: u64 = 1
+priv const TIME: u64 = 2
+priv const TEMPERATURE: u64 = 3
+priv const DATA: u64 = 4
+priv const ANGLE: u64 = 5
+priv const CURRENCY: u64 = 6
+priv const PI: f64 = 3.141592653589793
+
+/// Exponents of the base dimensions, indexed by the constants above.
+@derive(Copy, Eq)
+pub struct Dim { pows: [i32; 7] = [0, 0, 0, 0, 0, 0, 0] }
+
+priv fn dim(index: u64, pow: i32) -> Dim {
+    let d = Dim {}
+    d.pows[index] = pow
+    d
+}
+
+priv fn length() -> Dim { dim(LENGTH, 1) }
+priv fn area() -> Dim { dim(LENGTH, 2) }
+priv fn volume() -> Dim { dim(LENGTH, 3) }
+priv fn mass() -> Dim { dim(MASS, 1) }
+priv fn time() -> Dim { dim(TIME, 1) }
+priv fn temperature() -> Dim { dim(TEMPERATURE, 1) }
+priv fn data() -> Dim { dim(DATA, 1) }
+priv fn angle() -> Dim { dim(ANGLE, 1) }
+priv fn speed() -> Dim {
+    let d = length()
+    d.pows[TIME] = -1
+    d
+}
+
+/// A named unit.
+@derive(Copy, Eq)
+pub enum Def {
+    // Length (m)
+    Meter, Kilometer, Centimeter, Millimeter, Micrometer, Nanometer, Inch, Foot,
+    Yard, Mile, NauticalMile,
+    // Area (m²)
+    Hectare, Acre,
+    // Volume (m³)
+    Liter, Milliliter, Centiliter, Deciliter, Gallon, Quart, Pint, Cup,
+    FluidOunce, Tablespoon, Teaspoon,
+    // Mass (kg)
+    Kilogram, Gram, Milligram, Tonne, Pound, Ounce, Stone,
+    // Temperature (K)
+    Celsius, Fahrenheit, Kelvin,
+    // Time (s)
+    Millisecond, Second, Minute, Hour, Day, Week, Month, Year,
+    // Data (bit)
+    Bit, Kilobit, Megabit, Gigabit, Terabit, Byte, Kilobyte, Megabyte,
+    Gigabyte, Terabyte, Petabyte, Kibibyte, Mebibyte, Gibibyte, Tebibyte,
+    // Speed (m/s)
+    Kmh, Mph, Knot,
+    // Angle (rad)
+    Radian, Degree,
+}
+
+/// `si = value * factor + offset`, in base units: m, kg, s, K, bit, rad.
+@derive(Copy)
+priv struct Measure {
+    dim: Dim
+    factor: f64
+    offset: f64 = 0.0
+}
+
+pub fn Def.measure(d: Def) -> Measure {
+    match d {
+        .Meter => Measure { dim: length(), factor: 1.0 }
+        .Kilometer => Measure { dim: length(), factor: 1000.0 }
+        .Centimeter => Measure { dim: length(), factor: 1e-2 }
+        .Millimeter => Measure { dim: length(), factor: 1e-3 }
+        .Micrometer => Measure { dim: length(), factor: 1e-6 }
+        .Nanometer => Measure { dim: length(), factor: 1e-9 }
+        .Inch => Measure { dim: length(), factor: 0.0254 }
+        .Foot => Measure { dim: length(), factor: 0.3048 }
+        .Yard => Measure { dim: length(), factor: 0.9144 }
+        .Mile => Measure { dim: length(), factor: 1609.344 }
+        .NauticalMile => Measure { dim: length(), factor: 1852.0 }
+        .Hectare => Measure { dim: area(), factor: 1e4 }
+        .Acre => Measure { dim: area(), factor: 4046.8564224 }
+        .Liter => Measure { dim: volume(), factor: 1e-3 }
+        .Milliliter => Measure { dim: volume(), factor: 1e-6 }
+        .Centiliter => Measure { dim: volume(), factor: 1e-5 }
+        .Deciliter => Measure { dim: volume(), factor: 1e-4 }
+        .Gallon => Measure { dim: volume(), factor: 3.785411784e-3 }
+        .Quart => Measure { dim: volume(), factor: 9.46352946e-4 }
+        .Pint => Measure { dim: volume(), factor: 4.73176473e-4 }
+        .Cup => Measure { dim: volume(), factor: 2.365882365e-4 }
+        .FluidOunce => Measure { dim: volume(), factor: 2.95735295625e-5 }
+        .Tablespoon => Measure { dim: volume(), factor: 1.478676478125e-5 }
+        .Teaspoon => Measure { dim: volume(), factor: 4.92892159375e-6 }
+        .Kilogram => Measure { dim: mass(), factor: 1.0 }
+        .Gram => Measure { dim: mass(), factor: 1e-3 }
+        .Milligram => Measure { dim: mass(), factor: 1e-6 }
+        .Tonne => Measure { dim: mass(), factor: 1000.0 }
+        .Pound => Measure { dim: mass(), factor: 0.45359237 }
+        .Ounce => Measure { dim: mass(), factor: 0.028349523125 }
+        .Stone => Measure { dim: mass(), factor: 6.35029318 }
+        .Celsius => Measure { dim: temperature(), factor: 1.0, offset: 273.15 }
+        .Fahrenheit => Measure { dim: temperature(), factor: 5.0 / 9.0, offset: 273.15 - 32.0 * 5.0 / 9.0 }
+        .Kelvin => Measure { dim: temperature(), factor: 1.0 }
+        .Millisecond => Measure { dim: time(), factor: 1e-3 }
+        .Second => Measure { dim: time(), factor: 1.0 }
+        .Minute => Measure { dim: time(), factor: 60.0 }
+        .Hour => Measure { dim: time(), factor: 3600.0 }
+        .Day => Measure { dim: time(), factor: 86400.0 }
+        .Week => Measure { dim: time(), factor: 604800.0 }
+        .Month => Measure { dim: time(), factor: 31557600.0 / 12.0 }
+        .Year => Measure { dim: time(), factor: 31557600.0 }
+        .Bit => Measure { dim: data(), factor: 1.0 }
+        .Kilobit => Measure { dim: data(), factor: 1000.0 }
+        .Megabit => Measure { dim: data(), factor: 1e6 }
+        .Gigabit => Measure { dim: data(), factor: 1e9 }
+        .Terabit => Measure { dim: data(), factor: 1e12 }
+        .Byte => Measure { dim: data(), factor: 8.0 }
+        .Kilobyte => Measure { dim: data(), factor: 8e3 }
+        .Megabyte => Measure { dim: data(), factor: 8e6 }
+        .Gigabyte => Measure { dim: data(), factor: 8e9 }
+        .Terabyte => Measure { dim: data(), factor: 8e12 }
+        .Petabyte => Measure { dim: data(), factor: 8e15 }
+        .Kibibyte => Measure { dim: data(), factor: 8.0 * 1024.0 }
+        .Mebibyte => Measure { dim: data(), factor: 8.0 * 1048576.0 }
+        .Gibibyte => Measure { dim: data(), factor: 8.0 * 1073741824.0 }
+        .Tebibyte => Measure { dim: data(), factor: 8.0 * 1099511627776.0 }
+        .Kmh => Measure { dim: speed(), factor: 1.0 / 3.6 }
+        .Mph => Measure { dim: speed(), factor: 0.44704 }
+        .Knot => Measure { dim: speed(), factor: 1852.0 / 3600.0 }
+        .Radian => Measure { dim: angle(), factor: 1.0 }
+        .Degree => Measure { dim: angle(), factor: PI / 180.0 }
+    }
+}
+
+pub fn Def.symbol(d: Def) -> str {
+    match d {
+        .Meter => "m"
+        .Kilometer => "km"
+        .Centimeter => "cm"
+        .Millimeter => "mm"
+        .Micrometer => "µm"
+        .Nanometer => "nm"
+        .Inch => "in"
+        .Foot => "ft"
+        .Yard => "yd"
+        .Mile => "mi"
+        .NauticalMile => "nmi"
+        .Hectare => "ha"
+        .Acre => "acre"
+        .Liter => "L"
+        .Milliliter => "ml"
+        .Centiliter => "cl"
+        .Deciliter => "dl"
+        .Gallon => "gal"
+        .Quart => "qt"
+        .Pint => "pint"
+        .Cup => "cup"
+        .FluidOunce => "fl oz"
+        .Tablespoon => "tbsp"
+        .Teaspoon => "tsp"
+        .Kilogram => "kg"
+        .Gram => "g"
+        .Milligram => "mg"
+        .Tonne => "t"
+        .Pound => "lb"
+        .Ounce => "oz"
+        .Stone => "stone"
+        .Celsius => "°C"
+        .Fahrenheit => "°F"
+        .Kelvin => "K"
+        .Millisecond => "ms"
+        .Second => "s"
+        .Minute => "min"
+        .Hour => "h"
+        .Day => "day"
+        .Week => "week"
+        .Month => "month"
+        .Year => "year"
+        .Bit => "bit"
+        .Kilobit => "kb"
+        .Megabit => "Mb"
+        .Gigabit => "Gb"
+        .Terabit => "Tb"
+        .Byte => "B"
+        .Kilobyte => "kB"
+        .Megabyte => "MB"
+        .Gigabyte => "GB"
+        .Terabyte => "TB"
+        .Petabyte => "PB"
+        .Kibibyte => "KiB"
+        .Mebibyte => "MiB"
+        .Gibibyte => "GiB"
+        .Tebibyte => "TiB"
+        .Kmh => "km/h"
+        .Mph => "mph"
+        .Knot => "kn"
+        .Radian => "rad"
+        .Degree => "°"
+    }
+}
+
+/// The display form for values other than 1 (`days`), when it differs.
+pub fn Def.plural(d: Def) -> Option<str> {
+    match d {
+        .Acre => .Some("acres")
+        .Pint => .Some("pints")
+        .Cup => .Some("cups")
+        .Day => .Some("days")
+        .Week => .Some("weeks")
+        .Month => .Some("months")
+        .Year => .Some("years")
+        .Bit => .Some("bits")
+        _ => .None
+    }
+}
+
+/// Case-sensitive symbols (`m` vs `M`, `b` vs `B`, `K`) with their power.
+priv fn lookup_symbol(word: str) -> Option<(Def, i8)> {
+    let (d, pow): (Def, i8) = match word {
+        "m" => (.Meter, 1)
+        "km" => (.Kilometer, 1)
+        "cm" => (.Centimeter, 1)
+        "mm" => (.Millimeter, 1)
+        "µm" | "μm" | "um" => (.Micrometer, 1)
+        "nm" => (.Nanometer, 1)
+        "in" => (.Inch, 1)
+        "ft" => (.Foot, 1)
+        "yd" => (.Yard, 1)
+        "mi" => (.Mile, 1)
+        "nmi" => (.NauticalMile, 1)
+        "m2" | "m²" | "sqm" => (.Meter, 2)
+        "km2" | "km²" => (.Kilometer, 2)
+        "cm2" | "cm²" => (.Centimeter, 2)
+        "mm2" | "mm²" => (.Millimeter, 2)
+        "ft2" | "ft²" | "sqft" => (.Foot, 2)
+        "in2" | "in²" => (.Inch, 2)
+        "yd2" | "yd²" => (.Yard, 2)
+        "mi2" | "mi²" => (.Mile, 2)
+        "m3" | "m³" => (.Meter, 3)
+        "cm3" | "cm³" | "cc" => (.Centimeter, 3)
+        "ft3" | "ft³" => (.Foot, 3)
+        "in3" | "in³" => (.Inch, 3)
+        "ha" => (.Hectare, 1)
+        "l" | "L" => (.Liter, 1)
+        "ml" | "mL" => (.Milliliter, 1)
+        "cl" | "cL" => (.Centiliter, 1)
+        "dl" | "dL" => (.Deciliter, 1)
+        "gal" => (.Gallon, 1)
+        "qt" => (.Quart, 1)
+        "floz" => (.FluidOunce, 1)
+        "tbsp" => (.Tablespoon, 1)
+        "tsp" => (.Teaspoon, 1)
+        "kg" => (.Kilogram, 1)
+        "g" => (.Gram, 1)
+        "mg" => (.Milligram, 1)
+        "t" => (.Tonne, 1)
+        "lb" | "lbs" => (.Pound, 1)
+        "oz" => (.Ounce, 1)
+        "C" | "degC" => (.Celsius, 1)
+        "F" | "degF" => (.Fahrenheit, 1)
+        "K" => (.Kelvin, 1)
+        "ms" => (.Millisecond, 1)
+        "s" => (.Second, 1)
+        "min" | "mins" => (.Minute, 1)
+        "h" | "hr" | "hrs" => (.Hour, 1)
+        "yr" | "yrs" => (.Year, 1)
+        "b" => (.Bit, 1)
+        "kb" | "Kb" => (.Kilobit, 1)
+        "Mb" => (.Megabit, 1)
+        "Gb" => (.Gigabit, 1)
+        "Tb" => (.Terabit, 1)
+        "B" => (.Byte, 1)
+        "kB" | "KB" => (.Kilobyte, 1)
+        "MB" | "mb" => (.Megabyte, 1)
+        "GB" | "gb" => (.Gigabyte, 1)
+        "TB" | "tb" => (.Terabyte, 1)
+        "PB" => (.Petabyte, 1)
+        "KiB" => (.Kibibyte, 1)
+        "MiB" => (.Mebibyte, 1)
+        "GiB" => (.Gibibyte, 1)
+        "TiB" => (.Tebibyte, 1)
+        "kmh" | "kph" => (.Kmh, 1)
+        "mph" => (.Mph, 1)
+        "kn" => (.Knot, 1)
+        "deg" => (.Degree, 1)
+        "rad" => (.Radian, 1)
+        _ => return .None
+    }
+    .Some((d, pow))
+}
+
+/// Case-insensitive long names; `lower` is already lower-case.
+priv fn lookup_name(lower: str) -> Option<Def> {
+    let d: Def = match lower {
+        "meter" | "meters" | "metre" | "metres" => .Meter
+        "kilometer" | "kilometers" | "kilometre" | "kilometres" => .Kilometer
+        "centimeter" | "centimeters" | "centimetre" | "centimetres" => .Centimeter
+        "millimeter" | "millimeters" | "millimetre" | "millimetres" => .Millimeter
+        "micrometer" | "micrometers" | "micrometre" | "micrometres" | "micron" | "microns" => .Micrometer
+        "nanometer" | "nanometers" | "nanometre" | "nanometres" => .Nanometer
+        "inch" | "inches" => .Inch
+        "foot" | "feet" => .Foot
+        "yard" | "yards" => .Yard
+        "mile" | "miles" => .Mile
+        "hectare" | "hectares" => .Hectare
+        "acre" | "acres" => .Acre
+        "liter" | "liters" | "litre" | "litres" => .Liter
+        "milliliter" | "milliliters" | "millilitre" | "millilitres" => .Milliliter
+        "centiliter" | "centiliters" | "centilitre" | "centilitres" => .Centiliter
+        "deciliter" | "deciliters" | "decilitre" | "decilitres" => .Deciliter
+        "gallon" | "gallons" => .Gallon
+        "quart" | "quarts" => .Quart
+        "pint" | "pints" => .Pint
+        "cup" | "cups" => .Cup
+        "tablespoon" | "tablespoons" => .Tablespoon
+        "teaspoon" | "teaspoons" => .Teaspoon
+        "kilogram" | "kilograms" | "kilo" | "kilos" => .Kilogram
+        "gram" | "grams" | "gramme" | "grammes" => .Gram
+        "milligram" | "milligrams" => .Milligram
+        "tonne" | "tonnes" | "ton" | "tons" => .Tonne
+        "pound" | "pounds" => .Pound
+        "ounce" | "ounces" => .Ounce
+        "stone" | "stones" => .Stone
+        "celsius" => .Celsius
+        "fahrenheit" => .Fahrenheit
+        "kelvin" | "kelvins" => .Kelvin
+        "millisecond" | "milliseconds" => .Millisecond
+        "sec" | "secs" | "second" | "seconds" => .Second
+        "minute" | "minutes" => .Minute
+        "hour" | "hours" => .Hour
+        "day" | "days" => .Day
+        "week" | "weeks" => .Week
+        "month" | "months" => .Month
+        "year" | "years" => .Year
+        "bit" | "bits" => .Bit
+        "kilobit" | "kilobits" => .Kilobit
+        "megabit" | "megabits" => .Megabit
+        "gigabit" | "gigabits" => .Gigabit
+        "byte" | "bytes" => .Byte
+        "kilobyte" | "kilobytes" => .Kilobyte
+        "megabyte" | "megabytes" => .Megabyte
+        "gigabyte" | "gigabytes" => .Gigabyte
+        "terabyte" | "terabytes" => .Terabyte
+        "kibibyte" | "kibibytes" => .Kibibyte
+        "mebibyte" | "mebibytes" => .Mebibyte
+        "gibibyte" | "gibibytes" => .Gibibyte
+        "knot" | "knots" => .Knot
+        "degree" | "degrees" => .Degree
+        "radian" | "radians" => .Radian
+        _ => return .None
+    }
+    .Some(d)
+}
+priv fn lookup_word(word: str, lower: str) -> Option<(Def, i8)> {
+    if lookup_symbol(word) is .Some(hit) { return .Some(hit) }
+    .Some((lookup_name(lower)?, 1))
+}
+
+/// A unit matched in the token stream, and how many tokens it took.
+priv struct Phrase {
+    unit: Unit
+    len: u64
+}
+
+priv fn phrase_of(d: Def, pow: i8, len: u64) -> Option<Phrase> {
+    .Some(Phrase { unit: Unit.single(.Def(d), pow), len })
+}
+
+/// Matches a unit phrase (`km`, `°C`, `sq ft`, `fl oz`, `nautical miles`) at `toks[i]`,
+/// looking no further than `end`.
+priv fn unit_phrase(toks: Vec<Token>, i: u64, end: u64) -> Option<Phrase> {
+    if i >= end { return .None }
+    let has_next = i + 1 < end && toks[i + 1].tok == .Word
+    if toks[i].tok == .Degree {
+        if has_next && toks[i + 1].text == "C" { return phrase_of(.Celsius, 1, 2) }
+        if has_next && toks[i + 1].text == "F" { return phrase_of(.Fahrenheit, 1, 2) }
+        return phrase_of(.Degree, 1, 1)
+    }
+    if toks[i].tok != .Word { return .None }
+    if has_next {
+        let next: view str = toks[i + 1].lower
+        match toks[i].lower {
+            "fl" | "fluid" => if next == "oz" || next == "ounce" || next == "ounces" { return phrase_of(.FluidOunce, 1, 2) }
+            "nautical" => if next == "mile" || next == "miles" { return phrase_of(.NauticalMile, 1, 2) }
+            "sq" | "square" => if length_word(toks[i + 1]) is .Some(d) { return phrase_of(d, 2, 2) }
+            "cu" | "cubic" => if length_word(toks[i + 1]) is .Some(d) { return phrase_of(d, 3, 2) }
+            _ => {}
+        }
+    }
+    let (d, pow) = lookup_word(toks[i].text, toks[i].lower)?
+    phrase_of(d, pow, 1)
+}
+
+/// The length unit `t` names, for `sq ft` and `cubic m`.
+priv fn length_word(t: Token) -> Option<Def> {
+    let (d, pow) = lookup_word(t.text, t.lower)?
+    if pow == 1 && d.measure().dim == length() { .Some(d) } else { .None }
+}
+
+/// One factor of a compound unit.
+@derive(Copy)
+pub enum Atom {
+    Def(Def)
+    /// `factor` is base-currency units per 1 of `code`.
+    Currency { code: Code, factor: f64 }
+}
+
+pub fn Atom.same(a: Atom, b: Atom) -> bool {
+    match a {
+        .Def(x) => b is .Def(y) && x == y
+        .Currency { code, .. } => b is .Currency { code: other, .. } && code == other
+    }
+}
+
+pub fn Atom.factor(a: Atom) -> f64 {
+    match a {
+        .Def(d) => d.measure().factor
+        .Currency { factor, .. } => factor
+    }
+}
+
+pub fn Atom.dim(a: Atom) -> Dim {
+    match a {
+        .Def(d) => d.measure().dim
+        .Currency { .. } => dim(CURRENCY, 1)
+    }
+}
+
+pub fn Atom.symbol(a: Atom) -> str {
+    match a {
+        .Def(d) => d.symbol()
+        .Currency { code, .. } => code.to_str()
+    }
+}
+
+@derive(Copy)
+pub struct Term {
+    atom: Atom
+    pow: i8
+}
+
+/// A product of unit powers; empty means a plain number.
+pub struct Unit { terms: Vec<Term> = [] }
+
+/// Largest unit exponent kept; beyond this a result is treated as nonsense.
+priv const MAX_POW: i8 = 9
+
+pub fn Unit.single(atom: Atom, pow: i8) -> Unit {
+    let u = Unit {}
+    u.terms.push(Term { atom, pow })
+    u
+}
+
+pub fn Unit.is_none(u: Unit) -> bool { u.terms.is_empty() }
+
+/// The only term, when it has power 1: a plain unit such as `km` or `USD`.
+pub fn Unit.lone(u: Unit) -> Option<Atom> {
+    if u.terms.len() == 1 && u.terms[0].pow == 1 { .Some(u.terms[0].atom) } else { .None }
+}
+
+pub fn Unit.dim(u: Unit) -> Dim {
+    let d = Dim {}
+    for t in u.terms {
+        let part = t.atom.dim()
+        for i in 0..7u64 { d.pows[i] += part.pows[i] * t.pow.to_i32() }
+    }
+    d
+}
+
+pub fn Unit.factor(u: Unit) -> f64 {
+    let f: f64 = 1.0
+    for t in u.terms { f *= powi(t.atom.factor(), t.pow) }
+    f
+}
+
+/// Affine offset; only a lone temperature unit has one.
+pub fn Unit.offset(u: Unit) -> f64 {
+    if u.lone() is .Some(atom) && atom is .Def(d) { d.measure().offset } else { 0.0 }
+}
+
+/// The currency code when this unit is exactly one currency.
+pub fn Unit.currency(u: Unit) -> Option<Code> {
+    if u.lone() is .Some(atom) && atom is .Currency { code, .. } { .Some(code) } else { .None }
+}
+
+/// `u * other^sign`, merging equal atoms.
+pub fn Unit.combine(u: Unit, other: Unit, sign: i8) -> Option<Unit> {
+    let out = u.clone()
+    for t in other.terms {
+        let pow = t.pow * sign
+        for i in 0..out.terms.len() {
+            if out.terms[i].atom.same(t.atom) {
+                out.terms[i].pow += pow
+                break
+            }
+        } else {
+            out.terms.push(Term { atom: t.atom, pow })
+        }
+    }
+    out.terms.retain { t => t.pow != 0 }
+    for t in out.terms {
+        if t.pow.abs() > MAX_POW { return .None }
+    }
+    .Some(out)
+}
+
+pub fn Unit.powi(u: Unit, n: i8) -> Option<Unit> {
+    let out = Unit {}
+    for t in u.terms {
+        let pow = t.pow * n
+        if pow.abs() > MAX_POW { return .None }
+        if pow != 0 { out.terms.push(Term { atom: t.atom, pow }) }
+    }
+    .Some(out)
+}
+
+/// Whether `part` can follow `u` in a mixed quantity (`5 ft 3 in`, `1 h 30 min`): both one
+/// plain unit of the same kind, `part` strictly smaller, neither a currency nor a temperature.
+pub fn Unit.takes_part(u: Unit, part: Unit) -> bool {
+    let .Some(a) = u.lone() else { return false }
+    let .Some(b) = part.lone() else { return false }
+    let d = a.dim()
+    d == b.dim() && d != temperature() && d != dim(CURRENCY, 1) && b.factor() < a.factor()
+}
+
+/// The `n`th root, when every exponent divides evenly.
+pub fn Unit.root(u: Unit, n: i8) -> Option<Unit> {
+    let out = Unit {}
+    for t in u.terms {
+        if t.pow % n != 0 { return .None }
+        out.terms.push(Term { atom: t.atom, pow: t.pow / n })
+    }
+    .Some(out)
+}
+
+/// Display form: `km`, `m²`, `km/h`, `kg·m/s²`, `days`.
+pub fn Unit.render(u: Unit, plural: bool) -> str {
+    if u.lone() is .Some(atom) {
+        if plural && atom is .Def(d) { return d.plural() ?? d.symbol() }
+        return atom.symbol()
+    }
+    let out: str = ""
+    for t in u.terms {
+        if t.pow <= 0 { continue }
+        if !out.is_empty() { out.push("·") }
+        push_term(mut out, t.atom.symbol(), t.pow)
+    }
+    let numerator = !out.is_empty()
+    let first = true
+    for t in u.terms {
+        if t.pow >= 0 { continue }
+        if !first { out.push("·") } else if numerator { out.push("/") }
+        first = false
+        push_term(mut out, t.atom.symbol(), if numerator { -t.pow } else { t.pow })
+    }
+    out
+}
+
+/// `symbol` with `pow` as superscript digits; powers never exceed one digit.
+priv fn push_term(mut out: str, symbol: str, pow: i8) {
+    out.push(symbol)
+    if pow == 1 { return }
+    if pow < 0 { out.push("⁻") }
+    out.push(match pow.abs() {
+        1 => "¹"
+        2 => "²"
+        3 => "³"
+        4 => "⁴"
+        5 => "⁵"
+        6 => "⁶"
+        7 => "⁷"
+        8 => "⁸"
+        _ => "⁹"
+    })
+}
+
+/// Linear conversion factor from one atom to another of the same dimension.
+priv fn same_dim_ratio(from: Atom, to: Atom) -> Option<f64> {
+    if !from.same(to) && from.dim() == to.dim() { .Some(from.factor() / to.factor()) } else { .None }
+}
+
+/// `x^n` by repeated squaring, the same rounding steps as LLVM's `powi`.
+priv fn powi(x: f64, n: i8) -> f64 {
+    let r: f64 = 1.0
+    let a = x
+    let k = n.to_i32().abs()
+    while k > 0 {
+        if k % 2 == 1 { r *= a }
+        k /= 2
+        if k > 0 { a *= a }
+    }
+    if n < 0 { 1.0 / r } else { r }
+}

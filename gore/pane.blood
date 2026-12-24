@@ -1,0 +1,217 @@
+namespace gore
+
+/// The largest the simulation is run at, in film cells; a bigger window is drawn stretched.
+const MAX_CELLS: f32 = 1100.0
+
+/// How long blood keeps running after the last drop, then how long its stains take to fade.
+const WET_SECONDS: f32 = 13.0
+const FADE_SECONDS: f32 = 22.0
+
+/// What the settings ask of the simulation.
+@derive(Copy)
+pub struct Style {
+    light: bool = false
+    drips: bool = true
+    heartbeat: bool = true
+    intensity: f32 = 0.6
+}
+
+/// The blood over one window: queues what the note does to it, decides when there is nothing left
+/// to simulate, and drives the GPU. Points in, one film cell each.
+pub struct Pane {
+    handle: u64 = 0
+    spatter: gore.Spatter
+    heart: gore.Heart
+    params: gore.Params
+    style: gore.Style
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// Film cells per point: 1 until the window outgrows `MAX_CELLS`.
+    fit: f32 = 1.0
+    /// Seconds since something was last spilled; large means the pane is clean.
+    calm: f32 = 1000.0
+    shock: f32 = 0.0
+    /// The squeegee's edge, in cells, while it is wiping.
+    wipe: f32 = - 1.0
+    slosh: f32 = 0.0
+    /// Pointer speed left over, so a smear trails off instead of stopping dead.
+    push_x: f32 = 0.0
+    push_y: f32 = 0.0
+}
+
+pub fn Pane.new(seed: u64, style: gore.Style) -> Pane {
+    Pane {
+        spatter: gore.Spatter.new(seed, style.intensity),
+        heart: gore.Heart.rest(),
+        params: gore.Params {},
+        style,
+    }
+}
+
+pub fn Pane.set_style(mut p: Pane, style: gore.Style) {
+    p.style = style
+    p.spatter.intensity = std.f32.clamp(style.intensity, 0.0, 1.0)
+}
+
+/// Opens or resizes the simulation for a window of `w` by `h` points at `scale`. False without a GPU:
+/// the app then runs with no blood.
+pub fn Pane.fit(mut p: Pane, w: f32, h: f32, scale: f32) -> bool needs { gore.Host } {
+    if w < 8.0 || h < 8.0 { return p.handle != 0 }
+    let fit: f32 = std.f32.min(1.0, gore.MAX_CELLS / std.f32.max(w, h))
+    let sharp: f32 = std.f32.min(scale, 2.0)
+    let cells_w: u32 = (w * fit).to_u32()
+    let cells_h: u32 = (h * fit).to_u32()
+    let tw: u32 = (w * fit * sharp).to_u32()
+    let th: u32 = (h * fit * sharp).to_u32()
+    let same: bool = p.params.film_w.to_u32() == cells_w && p.params.film_h.to_u32() == cells_h
+        && p.params.target_w.to_u32() == tw && p.params.target_h.to_u32() == th
+    p.w = w
+    p.h = h
+    p.fit = fit
+    if p.handle != 0 && same { return true }
+    if p.handle == 0 {
+        p.handle = gore.Host.open(cells_w, cells_h, tw, th)
+    } else if gore.Host.resize(p.handle, cells_w, cells_h, tw, th) == 0 {
+        p.release()
+    }
+    p.params.film_w = cells_w.to_f32()
+    p.params.film_h = cells_h.to_f32()
+    p.params.target_w = tw.to_f32()
+    p.params.target_h = th.to_f32()
+    p.params.scale = sharp
+    p.handle != 0
+}
+
+pub fn Pane.release(mut p: Pane) needs { gore.Host } {
+    if p.handle != 0 { gore.Host.close(p.handle) }
+    p.handle = 0
+    p.params.film_w = 0.0
+    p.calm = 1000.0
+}
+
+/// Pixels of the drawn result, `w` by `h`.
+pub fn Pane.target(p: Pane) -> (u32, u32) { (p.params.target_w.to_u32(), p.params.target_h.to_u32()) }
+
+// ---- what the note does ----------------------------------------------------------------------------
+
+fn spilled(mut p: gore.Pane) { p.calm = 0.0 }
+
+pub fn Pane.burst(mut p: Pane, x: f32, y: f32, power: f32, dx: f32, dy: f32) {
+    p.spatter.burst(x * p.fit, y * p.fit, power, dx, dy)
+    p.shock = std.f32.min(p.shock + 0.12 * power, 1.0)
+    gore.spilled(mut p)
+}
+
+pub fn Pane.slash(mut p: Pane, x0: f32, x1: f32, y: f32, power: f32) {
+    p.spatter.slash(x0 * p.fit, x1 * p.fit, y * p.fit, power)
+    gore.spilled(mut p)
+}
+
+pub fn Pane.excise(mut p: Pane, x0: f32, x1: f32, y: f32) {
+    p.spatter.excise(x0 * p.fit, x1 * p.fit, y * p.fit)
+    gore.spilled(mut p)
+}
+
+pub fn Pane.drip(mut p: Pane, x: f32, y: f32, radius: f32) {
+    if !p.style.drips { return }
+    p.spatter.drip(x * p.fit, y * p.fit, radius)
+    gore.spilled(mut p)
+}
+
+pub fn Pane.flood(mut p: Pane) {
+    p.spatter.flood(p.w * p.fit)
+    p.shock = 1.0
+    gore.spilled(mut p)
+}
+
+/// Draws the squeegee down the pane.
+pub fn Pane.start_wipe(mut p: Pane) { if p.dirty() { p.wipe = 0.0 } }
+
+pub fn Pane.stroke(mut p: Pane, weight: f32) { if p.style.heartbeat { p.heart.stroke(weight) } }
+
+/// The pointer moved by `dx`, `dy` points and is now at `x`, `y`.
+pub fn Pane.smear(mut p: Pane, x: f32, y: f32, dx: f32, dy: f32) {
+    p.params.pointer_x = x * p.fit
+    p.params.pointer_y = y * p.fit
+    p.push_x = std.f32.clamp(p.push_x + dx * 9.0, - 420.0, 420.0)
+    p.push_y = std.f32.clamp(p.push_y + dy * 9.0, - 420.0, 420.0)
+}
+
+/// The window itself moved sideways: the pool stays behind.
+pub fn Pane.shake(mut p: Pane, dx: f32) { p.slosh = std.f32.clamp(p.slosh - dx * 55.0, - 900.0, 900.0) }
+
+/// Whether there is blood on the glass, wet or dry.
+pub fn Pane.dirty(p: Pane) -> bool { p.calm < gore.WET_SECONDS + gore.FADE_SECONDS }
+
+/// Whether the next frame would differ from the last. An idle pane costs no GPU and no wakeups.
+pub fn Pane.awake(p: Pane) -> bool {
+    p.dirty() || p.shock > 0.004 || p.wipe >= 0.0 || (p.style.heartbeat && p.heart.beating())
+}
+
+/// Advances everything the CPU keeps by `dt` seconds and returns this frame's parameters.
+pub fn Pane.advance(mut p: Pane, dt: f32) -> gore.Params {
+    let was_dirty: bool = p.dirty()
+    p.calm += dt
+    p.heart.tick(dt)
+    p.shock = p.shock * std.f32.max(1.0 - dt * 3.2, 0.0)
+    let decay: f32 = std.f32.max(1.0 - dt * 7.0, 0.0)
+    p.push_x = p.push_x * decay
+    p.push_y = p.push_y * decay
+    p.slosh = p.slosh * std.f32.max(1.0 - dt * 6.0, 0.0)
+    if p.wipe >= 0.0 {
+        p.wipe += dt * std.f32.max(p.params.film_h * 1.7, 300.0)
+        if p.wipe > p.params.film_h + 30.0 {
+            p.wipe = - 1.0
+            p.calm = 1000.0
+        }
+    } else if was_dirty && !p.dirty() {
+        // The last faint stain goes with the end of the simulation.
+        p.wipe = - 1.0
+    }
+    let past: f32 = std.f32.smoothstep(gore.WET_SECONDS * 0.6, gore.WET_SECONDS, p.calm)
+    p.params.frame_dt = dt
+    p.params.time += dt
+    p.params.gravity_y = if p.style.drips { 60.0 } else { 0.0 }
+    p.params.slosh = p.slosh
+    p.params.drying = 0.05 + 0.5 * past
+    p.params.fading = 0.015 + 0.30 * past
+    p.params.drain = 0.05 + 0.35 * past
+    p.params.pool_max = std.f32.max(p.params.film_h * 0.09, 12.0)
+    let speed: f32 = std.f32.abs(p.push_x) + std.f32.abs(p.push_y)
+    p.params.pointer_radius = if speed > 4.0 { 13.0 } else { 0.0 }
+    p.params.pointer_vx = p.push_x
+    p.params.pointer_vy = p.push_y
+    p.params.wipe_y = p.wipe
+    p.params.beat = if p.style.heartbeat { p.heart.pulse() } else { 0.0 }
+    p.params.veins = if p.style.heartbeat { 1.0 - std.f32.smoothstep(8.0, 14.0, p.heart.idle) } else { 0.0 }
+    p.params.shock = p.shock
+    p.params.light = if p.style.light { 1.0 } else { 0.0 }
+    p.params.pool = if p.style.drips { 1.0 } else { 0.0 }
+    p.params
+}
+
+/// One frame of `dt` seconds. False when nothing was drawn.
+pub fn Pane.frame(mut p: Pane, dt: f32) -> bool needs { gore.Host } {
+    if p.handle == 0 { return false }
+    let step: f32 = std.f32.clamp(dt, 0.001, 0.034)
+    let params: gore.Params = p.advance(step)
+    if p.spatter.drops.len() > 0 {
+        gore.Host.emit(p.handle, p.spatter.drops)
+        p.spatter.clear()
+    }
+    // A film with nothing on it needs no flow: only the pulse is drawn.
+    let substeps: u32 = if !p.dirty() { 1 } else if step > 0.02 { 8 } else { 5 }
+    params.dt = step / substeps.to_f32()
+    if !p.dirty() && p.calm < 1000.0 {
+        gore.Host.clear(p.handle)
+        p.calm = 1000.0
+    }
+    gore.Host.frame(p.handle, params, substeps) != 0
+}
+
+/// What went wrong last, for the log.
+pub fn last_error() -> str needs { gore.Host } {
+    let out: [u8; 256] = [0; 256]
+    let n: u64 = gore.Host.error(mut out)
+    std.text.from_utf8_lossy(out[0..if n < 256 { n } else { 256 }])
+}
