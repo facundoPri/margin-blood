@@ -75,6 +75,13 @@ jobs:
           screencapture -x docs/screenshots/real.png || true
           if kill -0 $pid; then kill $pid; else echo "it quit by itself"; cat "$RUNNER_TEMP/real.log"; exit 1; fi
           cat "$RUNNER_TEMP/real.log"
+      - name: Print the pictures
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        run: |
+          for p in real note settings wipe flood; do
+            sips -s format jpeg -s formatOptions 60 -Z 1100 "docs/screenshots/$p.png" --out "$RUNNER_TEMP/$p.jpg" > /dev/null
+            echo "picture $p $(base64 -i "$RUNNER_TEMP/$p.jpg" | tr -d '\n')"
+          done
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
