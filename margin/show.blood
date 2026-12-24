@@ -165,13 +165,13 @@ pub fn App.panel_size(a: App) -> (f32, f32) {
 pub fn App.panel_radius(_a: App) -> f32 { 11.0 }
 
 /// Draws the open panel onto `a.sheet`.
-pub fn App.paint_panel(mut a: App) needs { Ink, std.sys.Clock } {
+pub fn App.paint_panel(mut a: App) needs { Ink, std.sys.Clock, std.sys.Env } {
     let p = std.mem.replace(mut a.sheet, Paper {})
     a.paint_sheet(mut p)
     a.sheet = p
 }
 
-priv fn App.paint_sheet(a: App, mut p: Paper) needs { Ink, std.sys.Clock } {
+priv fn App.paint_sheet(mut a: App, mut p: Paper) needs { Ink, std.sys.Clock, std.sys.Env } {
     let skin = a.shown_skin()
     let (w, h) = a.panel_size()
     p.begin(w, h)
@@ -184,7 +184,11 @@ priv fn App.paint_sheet(a: App, mut p: Paper) needs { Ink, std.sys.Clock } {
             a.picker.paint(mut p, skin, w, prefs.BROWSER_PLACEHOLDER, prefs.BROWSER_EMPTY_TEXT, caret, { mut p, row, at, on => a.paint_item(mut p, skin, row, at, on, now) })
         }
         .Some(.Menu) => paint_menu(mut p, skin, a.menu, format_of(a.open[a.here()].editor.format()), a.sheet_hover)
-        .Some(.Settings) => a.paint_setup(mut p, skin)
+        .Some(.Settings) => {
+            let (stops, length) = a.paint_setup(mut p, skin, caret)
+            a.setup.stops = stops
+            a.setup.length = length
+        }
         _ => {}
     }
     p.plane()

@@ -271,7 +271,7 @@ pub fn App.choose(mut a: App, win: Win, row: u64) needs { std.sys.Fs, std.sys.Cl
 }
 
 /// Text typed or committed by an input method.
-pub fn App.typed(mut a: App, win: Win, text: str) {
+pub fn App.typed(mut a: App, win: Win, text: str) needs { std.sys.Fs } {
     a.blink = 0.0
     match win {
         .Note => {
@@ -313,7 +313,7 @@ pub fn App.composing(mut a: App, win: Win, text: str, caret: u64) {
 }
 
 /// Text from the clipboard, into whatever has the keyboard.
-pub fn App.pasted(mut a: App, text: str) {
+pub fn App.pasted(mut a: App, text: str) needs { std.sys.Fs } {
     match a.panel {
         .Some(win) => a.typed(win, text)
         .None => {
@@ -501,7 +501,7 @@ pub fn App.wheel(mut a: App, dx: f32, dy: f32, precise: bool) needs { std.sys.Fs
 
 // ---- the pointer on a panel -----------------------------------------------------
 
-pub fn App.sheet_moved(mut a: App, win: Win, x: f32, y: f32) {
+pub fn App.sheet_moved(mut a: App, win: Win, x: f32, y: f32) needs { std.sys.Fs } {
     let target = a.sheet.target_at(x, y)
     a.sheet_hover = target
     if win == .Settings {
@@ -526,7 +526,7 @@ pub fn App.sheet_up(mut a: App, win: Win, x: f32, y: f32) needs { std.sys.Fs, st
     let carry = a.carry
     a.carry = .None
     if win == .Settings {
-        a.setup_up()
+        a.setup_up(carry, x, y)
         return
     }
     let .Press { target } = carry else { return }
@@ -590,6 +590,7 @@ pub fn App.tick(mut a: App, dt: f32) needs { std.sys.Fs, std.sys.Clock, notes.Fi
         a.save_in = .Some(left - dt)
         if left - dt <= 0.0 { a.save_all() }
     }
+    a.settle_settings(dt)
     a.drip(dt)
 }
 
@@ -614,6 +615,7 @@ pub fn App.gliding(a: App) -> bool {
 /// Seconds until something happens by itself.
 pub fn App.next_change(a: App) -> f32 {
     let next = a.open[a.here()].editor.next_change()
+    if a.settings_in is .Some(s) { next = std.f32.min(next, std.f32.max(s, 0.0)) }
     if a.save_in is .Some(s) { next = std.f32.min(next, std.f32.max(s, 0.0)) }
     if a.bloody() && a.bleed > 0.0 { next = std.f32.min(next, std.f32.max(a.next_drip, 0.0)) }
     if a.hover.target is .Some(_) && a.rested < TIP_DELAY { next = std.f32.min(next, TIP_DELAY - a.rested) }

@@ -1,21 +1,544 @@
-//! The settings panel.
+//! The settings panel: what its controls do.
 
 namespace margin
 
 pub struct Setup {
     pub scroll: f32 = 0.0
+    /// The slot whose theme is edited.
+    pub slot: prefs.Slot = .Dark
+    /// The custom themes as they were when the panel opened, for Restore.
+    pub originals: Vec<prefs.ThemeSpec> = []
+    /// The text being edited: a theme's name or a color.
+    pub field: Field = Field {}
+    pub focus: Option<Control> = .None
+    /// Tab moved the focus: show where it is.
+    pub ring: bool = false
+    pub renaming: bool = false
+    pub rename_error: str = ""
+    pub hex_error: Option<prefs.ColorRole> = .None
+    /// The color whose sliders are open.
+    pub picking: Option<prefs.ColorRole> = .None
+    pub dragging: Option<Control> = .None
+    pub recording: bool = false
+    pub hotkey_error: str = ""
+    pub pending: Option<str> = .None
+    pub status: str = ""
+    pub stops: Vec<Stop> = []
+    /// The height of everything in the panel.
+    pub length: f32 = 0.0
 }
 
-pub fn App.setup_key(mut a: App, key: ui.KeyIn, _mods: ui.Mods) { if key is .Escape { a.close_panel() } }
+pub fn App.open_setup(mut a: App) {
+    a.setup = Setup { slot: a.settings.appearance.slot(a.system.dark), originals: a.settings.custom_themes.clone() }
+}
 
-pub fn App.setup_typed(mut _a: App, _text: str) {}
+pub fn App.edited(a: App) -> prefs.ThemeSpec { prefs.slot_theme(a.settings.look(), a.setup.slot, a.builtins, a.settings.custom_themes) }
 
-pub fn App.setup_drag(mut _a: App, _x: f32, _y: f32) {}
+pub fn App.edited_builtin(a: App) -> bool { prefs.is_builtin_theme(a.edited().name, a.builtins) }
 
-pub fn App.setup_down(mut _a: App, _x: f32, _y: f32, _target: Option<Target>) {}
+/// The theme the tile at `index` shows: the built-ins, then the user's.
+pub fn App.tile(a: App, index: u64) -> prefs.ThemeSpec {
+    if index < a.builtins.len() { a.builtins[index].clone() } else { a.settings.custom_themes[index - a.builtins.len()].clone() }
+}
 
-pub fn App.setup_up(mut _a: App) {}
+priv fn App.change_look(mut a: App, look: prefs.Look) needs { std.sys.Fs } {
+    let keys = a.settings.set_look(look)
+    a.dress()
+    for key in keys { a.persist(key) }
+}
 
-pub fn App.setup_wheel(mut _a: App, _dy: f32) {}
+priv fn App.end_editing(mut a: App) {
+    a.setup.renaming = false
+    a.setup.rename_error = ""
+    a.setup.hex_error = .None
+    a.setup.recording = false
+    a.setup.hotkey_error = ""
+    if a.setup.focus is .Some(c) && c.types() { a.setup.focus = .None }
+}
 
-pub fn App.paint_setup(_a: App, mut _p: Paper, _skin: Skin) {}
+/// Changes the edited theme, if it is the user's. `later` waits for the drag to end before writing.
+priv fn App.edit_theme(mut a: App, later: bool, change: |mut prefs.ThemeSpec| -> ()) needs { std.sys.Fs } {
+    let name = a.edited().name
+    let changed = false
+    for i in 0..a.settings.custom_themes.len() {
+        if a.settings.custom_themes[i].name == name {
+            let spec = a.settings.custom_themes[i].clone()
+            change(mut spec)
+            changed = spec != a.settings.custom_themes[i]
+            a.settings.custom_themes[i] = spec
+        }
+    }
+    if !changed { return }
+    a.dress()
+    if later { a.settings_in = .Some(0.3) } else { a.persist(.CustomThemes) }
+}
+
+pub fn App.original_color(a: App, role: prefs.ColorRole) -> Option<prefs.Hsl> {
+    let name = a.edited().name
+    for t in a.setup.originals {
+        if t.name == name { return t.color_of(role) }
+    }
+    .None
+}
+
+priv fn App.new_theme(mut a: App) needs { std.sys.Fs } {
+    let source = a.edited()
+    let name = prefs.duplicate_theme(source, a.builtins, mut a.settings.custom_themes)
+    for t in a.settings.custom_themes {
+        if t.name == name { a.setup.originals.push(t.clone()) }
+    }
+    a.persist(.CustomThemes)
+    let look = a.settings.look()
+    look.set_theme(a.setup.slot, name)
+    a.change_look(look)
+}
+
+priv fn App.save_name(mut a: App) needs { std.sys.Fs } {
+    let from = a.edited().name
+    match try prefs.rename_theme(from, a.setup.field.text, a.builtins, mut a.settings.custom_themes) {
+        .Ok(name) => {
+            for i in 0..a.setup.originals.len() {
+                if a.setup.originals[i].name == from { a.setup.originals[i].name = name.clone() }
+            }
+            a.persist(.CustomThemes)
+            let look = a.settings.look()
+            look.rename_theme(from, name)
+            a.change_look(look)
+            a.end_editing()
+        }
+        .Err(e) => a.setup.rename_error = e.why.message()
+    }
+}
+
+/// A click, Space or Enter on a control.
+pub fn App.use_control(mut a: App, c: Control) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    let keeps = c is .NameField || c is .SaveName || c is .Hex { .. } || c is .Record
+    if !keeps { a.end_editing() }
+    let look = a.settings.look()
+    match c {
+        .Close => a.close_panel()
+        .Appearance { value } => {
+            look.appearance = value
+            a.setup.slot = value.slot(a.system.dark)
+            a.change_look(look)
+        }
+        .Accent { value } => {
+            look.accent = value
+            a.change_look(look)
+        }
+        .Slot { slot } => {
+            a.setup.slot = slot
+            a.setup.picking = .None
+        }
+        .Theme { index } => {
+            look.set_theme(a.setup.slot, a.tile(index).name)
+            a.setup.picking = .None
+            a.change_look(look)
+        }
+        .NewTheme => a.new_theme()
+        .Duplicate => a.new_theme()
+        .StartRename => {
+            a.setup.renaming = true
+            a.setup.field = Field.with(a.edited().name, true)
+            a.setup.focus = .Some(.NameField)
+        }
+        .NameField => a.setup.focus = .Some(c)
+        .SaveName => a.save_name()
+        .DeleteTheme => {
+            let name = a.edited().name
+            if prefs.delete_theme(name, mut a.settings.custom_themes) {
+                a.persist(.CustomThemes)
+                look.forget_theme(name)
+                a.change_look(look)
+            }
+        }
+        .Mode { value } => a.edit_theme(false, { mut t => t.mode = value })
+        .Swatch { role } => a.setup.picking = if a.setup.picking == .Some(role) { .None } else { .Some(role) }
+        .Hex { role } => {
+            if a.setup.focus != .Some(c) { a.setup.field = Field.with(prefs.format_hex(prefs.shown_color(a.edited(), role)), true) }
+            a.setup.focus = .Some(c)
+        }
+        .Restore { role } => {
+            let old = a.original_color(role)
+            a.edit_theme(false, { mut t => if old is .Some(color) { t.set_color(role, color) } else { t.clear_color(role) } })
+        }
+        .Preset { role, index } => {
+            let color = prefs.Hsl.from_rgb(role.presets()[index])
+            a.edit_theme(false, { mut t => t.set_color(role, color) })
+        }
+        .Auto { role } => a.edit_theme(false, { mut t => t.clear_color(role) })
+        .Blood { part } => {
+            let blood = a.settings.blood
+            match part {
+                .Enabled => blood.enabled = !blood.enabled
+                .Drips => blood.drips = !blood.drips
+                .Heartbeat => blood.heartbeat = !blood.heartbeat
+                .Still => blood.reduce_motion = !blood.reduce_motion
+            }
+            a.set_blood(blood)
+        }
+        .Splatter => a.splatter()
+        .Wipe => a.pane.start_wipe()
+        .FormatBar => a.run_kept(.ToggleFormatBar)
+        .HideOnBlur => {
+            a.settings.hide_on_blur = !a.settings.hide_on_blur
+            a.persist(.HideOnBlur)
+        }
+        .Record => {
+            a.end_editing()
+            a.setup.recording = true
+        }
+        .CancelRecord => {}
+        .ChooseFolder => {
+            a.setup.status = ""
+            a.asks.push(.ChooseFolder)
+        }
+        .DefaultFolder => a.folder_chosen(prefs.notes_dir())
+        .MoveNotes => a.switch_folder(true)
+        .UseFolder => a.switch_folder(false)
+        .KeepFolder => a.setup.pending = .None
+        .OpenFile => a.run_kept(.OpenSettingsFile)
+        .Knob { .. } => {}
+        .Channel { .. } => {}
+        .BloodAmount => {}
+    }
+}
+
+/// Runs a command without closing the panel.
+priv fn App.run_kept(mut a: App, action: prefs.Action) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    let panel = a.panel
+    a.panel = .None
+    a.run(action)
+    a.panel = panel
+}
+
+// ---- sliders ---------------------------------------------------------------
+
+/// A slider's value and its end.
+pub fn App.slider_at(a: App, c: Control) -> (f32, f32) {
+    match c {
+        .Knob { knob } => (a.edited().value(knob), 100.0)
+        .BloodAmount => (a.settings.blood.intensity * 100.0, 100.0)
+        .Channel { role, part } => {
+            let color = prefs.shown_color(a.edited(), role)
+            match part {
+                .Hue => (color.h, 360.0)
+                .Saturation => (color.s, 100.0)
+                .Lightness => (color.l, 100.0)
+            }
+        }
+        _ => (0.0, 1.0)
+    }
+}
+
+priv fn App.slide_to(mut a: App, c: Control, value: f32) needs { std.sys.Fs } {
+    match c {
+        .Knob { knob } => a.edit_theme(true, { mut t => t.set(knob, value) })
+        .BloodAmount => {
+            a.settings.blood.intensity = std.f32.clamp(value / 100.0, 0.0, 1.0)
+            a.pane.set_style(gore_style(a.settings.blood, a.skin.dark))
+            a.settings_in = .Some(0.3)
+        }
+        .Channel { role, part } => {
+            let color = prefs.shown_color(a.edited(), role)
+            match part {
+                .Hue => color.h = std.f32.clamp(value, 0.0, 359.9)
+                .Saturation => color.s = std.f32.clamp(value, 0.0, 100.0)
+                .Lightness => color.l = std.f32.clamp(value, 0.0, 100.0)
+            }
+            a.edit_theme(true, { mut t => t.set_color(role, color) })
+        }
+        _ => {}
+    }
+}
+
+/// Writes what the sliders changed, once they rest.
+pub fn App.settle_settings(mut a: App, dt: f32) needs { std.sys.Fs } {
+    let .Some(left) = a.settings_in else { return }
+    if left - dt > 0.0 {
+        a.settings_in = .Some(left - dt)
+        return
+    }
+    a.settings_in = .None
+    a.persist(.CustomThemes)
+    a.persist(.Blood)
+}
+
+// ---- input -------------------------------------------------------------------
+
+pub fn App.setup_down(mut a: App, x: f32, _y: f32, target: Option<Target>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    a.setup.ring = false
+    let .Some(.Setting { control: c }) = target else {
+        a.end_editing()
+        return
+    }
+    if c.slides() {
+        a.end_editing()
+        a.setup.focus = .Some(c)
+        a.setup.dragging = .Some(c)
+        a.setup_drag(x, 0.0)
+        return
+    }
+    if !c.types() { a.setup.focus = .None }
+    a.carry = .Press { target: .Setting { control: c } }
+}
+
+pub fn App.setup_drag(mut a: App, x: f32, _y: f32) needs { std.sys.Fs } {
+    let .Some(c) = a.setup.dragging else { return }
+    let .Some(at) = a.sheet.place_of(.Setting { control: c }) else { return }
+    let (_, end) = a.slider_at(c)
+    a.slide_to(c, prefs.slider_value(x, at.x, at.w, end))
+}
+
+pub fn App.setup_up(mut a: App, carry: Carry, x: f32, y: f32) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    a.setup.dragging = .None
+    let .Press { target } = carry else { return }
+    let .Setting { control: c } = target else { return }
+    if a.sheet.target_at(x, y) == .Some(target) { a.use_control(c) }
+}
+
+pub fn App.setup_wheel(mut a: App, dy: f32) { a.scroll_setup(a.setup.scroll - dy) }
+
+priv fn App.scroll_setup(mut a: App, to: f32) {
+    let room = std.f32.max(a.setup.length - (SETUP_SIZE.1 - prefs.SETTINGS_HEADER_HEIGHT), 0.0)
+    a.setup.scroll = std.f32.clamp(to, 0.0, room)
+}
+
+/// Moves the focus to the next or previous control, and shows it.
+priv fn App.focus_step(mut a: App, back: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    let n = a.setup.stops.len()
+    if n == 0 { return }
+    let at: Option<u64> = .None
+    for i in 0..n {
+        if a.setup.focus == .Some(a.setup.stops[i].control) { at = .Some(i) }
+    }
+    let next: u64 = match at {
+        .Some(i) => if back { (i + n - 1) % n } else { (i + 1) % n }
+        .None => if back { n - 1 } else { 0 }
+    }
+    let stop = a.setup.stops[next]
+    if !(stop.control is .NameField) && !(stop.control is .SaveName) { a.end_editing() }
+    a.setup.focus = .Some(stop.control)
+    a.setup.ring = true
+    if stop.control is .Hex { .. } { a.use_control(stop.control) }
+    let top = prefs.SETTINGS_HEADER_HEIGHT + 20.0
+    let bottom = SETUP_SIZE.1 - 24.0
+    if stop.control is .Close { return }
+    if stop.at.y < top { a.scroll_setup(a.setup.scroll + stop.at.y - top) }
+    if stop.at.y + stop.at.h > bottom { a.scroll_setup(a.setup.scroll + stop.at.y + stop.at.h - bottom) }
+}
+
+pub fn App.setup_key(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    if a.setup.recording {
+        a.record(key, mods)
+        return
+    }
+    if key is .Tab {
+        a.focus_step(mods.shift)
+        return
+    }
+    if a.setup.focus is .Some(c) {
+        if c.types() {
+            if key is .Escape {
+                a.end_editing()
+                return
+            }
+            if key is .Enter {
+                if c is .NameField { a.save_name() } else { a.end_editing() }
+                return
+            }
+            if chord_is("cmd-v", key, mods) {
+                a.asks.push(.Paste)
+                return
+            }
+            match a.setup.field.key(key, mods) {
+                .Edited => a.field_changed(c)
+                .Moved => {}
+                .Pass => {}
+            }
+            return
+        }
+        if c.slides() {
+            let step: f32 = prefs.KNOB_STEP * (if mods.shift { 10.0 } else { 1.0 })
+            let (value, end) = a.slider_at(c)
+            if key is .Left || key is .Down {
+                a.slide_to(c, std.f32.max(value - step, 0.0))
+                return
+            }
+            if key is .Right || key is .Up {
+                a.slide_to(c, std.f32.min(value + step, end))
+                return
+            }
+        }
+        if (key is .Space || key is .Enter) && a.setup.ring {
+            a.use_control(c)
+            return
+        }
+    }
+    match key {
+        .Escape => if a.setup.picking is .Some(_) { a.setup.picking = .None } else { a.close_panel() }
+        .Down => a.setup_wheel(- 40.0)
+        .Up => a.setup_wheel(40.0)
+        .PageDown => a.setup_wheel(- 400.0)
+        .PageUp => a.setup_wheel(400.0)
+        _ => if chord_is("cmd-,", key, mods) || chord_is("cmd-w", key, mods) { a.close_panel() }
+    }
+}
+
+pub fn App.setup_typed(mut a: App, text: str) needs { std.sys.Fs } {
+    if a.setup.recording {
+        a.setup.hotkey_error = prefs.HotkeyError.NeedsModifier.message()
+        return
+    }
+    let .Some(c) = a.setup.focus else { return }
+    if !c.types() { return }
+    a.setup.field.insert(text)
+    a.field_changed(c)
+}
+
+priv fn App.field_changed(mut a: App, c: Control) needs { std.sys.Fs } {
+    let .Hex { role } = c else { return }
+    match prefs.parse_hex(a.setup.field.text) {
+        .Some(color) => {
+            a.setup.hex_error = .None
+            a.edit_theme(true, { mut t => t.set_color(role, color) })
+        }
+        .None => a.setup.hex_error = .Some(role)
+    }
+}
+
+// ---- the global shortcut --------------------------------------------------------
+
+/// A key pressed while recording: the new shortcut, if it can be one.
+priv fn App.record(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
+    let bare = !mods.cmd && !mods.ctrl && !mods.opt && !mods.shift
+    if key is .Escape && bare {
+        a.end_editing()
+        return
+    }
+    let found: Option<prefs.Hotkey> = if stroke_of(key, mods) is .Some(stroke) { stroke.hotkey() } else { .None }
+    let .Some(hotkey) = found else {
+        a.setup.hotkey_error = prefs.HotkeyError.Unsupported.message()
+        return
+    }
+    match try prefs.Hotkey.validate(hotkey.canonical(), prefs.in_app_hotkeys()) {
+        .Ok(good) => a.asks.push(.Hotkey { spec: good.canonical() })
+        .Err(e) => a.setup.hotkey_error = e.message()
+    }
+}
+
+/// The system took the shortcut `spec`, or said why not.
+pub fn App.hotkey_set(mut a: App, spec: str, problem: Option<str>) needs { std.sys.Fs } {
+    if problem is .Some(why) {
+        a.setup.hotkey_error = why.clone()
+        return
+    }
+    a.hotkey_live = true
+    a.setup.recording = false
+    a.setup.hotkey_error = ""
+    if a.settings.hotkey != spec {
+        a.settings.hotkey = spec.clone()
+        a.persist(.Hotkey)
+    }
+}
+
+/// A key press in the words of the keymap.
+pub fn stroke_of(key: ui.KeyIn, mods: ui.Mods) -> Option<prefs.Keystroke> {
+    let name = match key {
+        .Char { ch } => {
+            if ch < 33 || ch > 126 { return .None }
+            let s = ""
+            s.push_char(std.text.Char(ch))
+            s
+        }
+        .F { n } => "f$n"
+        .Tab => "tab"
+        .Enter => "enter"
+        .Escape => "escape"
+        .Backspace => "backspace"
+        .Delete => "delete"
+        .Space => "space"
+        .Home => "home"
+        .End => "end"
+        .PageUp => "pageup"
+        .PageDown => "pagedown"
+        .Left => "left"
+        .Right => "right"
+        .Up => "up"
+        .Down => "down"
+        _ => return .None
+    }
+    .Some(prefs.Keystroke { mods: prefs.Modifiers { control: mods.ctrl, option: mods.opt, shift: mods.shift, command: mods.cmd }, key: name })
+}
+
+// ---- the notes folder ---------------------------------------------------------------
+
+/// A folder was picked: ask what to do with the notes.
+pub fn App.folder_chosen(mut a: App, path: str) needs { std.sys.Fs } {
+    a.setup.status = ""
+    a.setup.pending = .None
+    if same_dir(path, a.store.dir) {
+        a.setup.status = "Margin already uses that folder."
+    } else {
+        a.setup.pending = .Some(path.clone())
+    }
+}
+
+pub fn same_dir(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if a == b { return true }
+    let x: Option<str> = try std.sys.Fs.resolve(a)
+    let y: Option<str> = try std.sys.Fs.resolve(b)
+    x is .Some(p) && y == .Some(p)
+}
+
+priv fn App.switch_folder(mut a: App, take: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    let .Some(to) = a.setup.pending.clone() else { return }
+    a.setup.pending = .None
+    a.setup.status = a.try_folder(to, take)
+}
+
+/// Switches to the folder `to`, taking the notes along or not. Says how it went.
+priv fn App.try_folder(mut a: App, to: str, take: bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    a.save_all()
+    for o in a.open {
+        if o.editor.text() != o.saved { return "Couldn’t save your notes in the current folder, so nothing was switched." }
+    }
+    if !take {
+        let store: Option<notes.Store> = try notes.Store.open(to)
+        let .Some(opened) = move store else { return "Couldn’t open that folder." }
+        if !a.remember_folder(to) { return "Couldn’t remember the folder in settings.json, so nothing was switched." }
+        a.live_in(opened, .None)
+        return "Using this folder. Your other notes stay in the old one."
+    }
+    match try notes.move_notes(a.store.dir, to) {
+        .Err(_) => "Couldn’t move the notes."
+        .Ok(pending) => {
+            let store: Option<notes.Store> = try notes.Store.open(to)
+            let .Some(opened) = move store else {
+                let _ = pending.undo()
+                return "Couldn’t open that folder."
+            }
+            if !a.remember_folder(to) {
+                let _ = pending.undo()
+                return "Couldn’t remember the folder in settings.json, so nothing was switched."
+            }
+            let report = pending.commit()
+            let n = report.moved.len()
+            let status = if n == 0 { "There were no notes to move." } else if n == 1 { "Moved 1 note." } else { "Moved $n notes." }
+            let renamed = report.renamed()
+            if renamed == 1 { status.push(" One got a new id: the folder already used its id.") }
+            if renamed > 1 { status.push(" $renamed got new ids: the folder already used theirs.") }
+            if !report.leftovers.is_empty() { status.push(" Some originals couldn’t be removed from the old folder.") }
+            a.live_in(opened, report.new_id(a.current))
+            status
+        }
+    }
+}
+
+priv fn App.remember_folder(mut a: App, to: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let before = a.settings.notes_dir.clone()
+    a.settings.notes_dir = if to == prefs.notes_dir() { .None } else { .Some(to.clone()) }
+    let done: Option<()> = try prefs.save_setting(a.settings_file, a.settings, .NotesDir)
+    if done is .None { a.settings.notes_dir = before }
+    done is .Some(_)
+}

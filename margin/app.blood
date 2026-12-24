@@ -29,7 +29,7 @@ pub enum Ask {
     ChooseFolder
     OpenFile { path: str }
     /// The global shortcut changed.
-    Hotkey
+    Hotkey { spec: str }
     /// The system's emoji panel.
     Emoji
     Quit
@@ -145,6 +145,8 @@ pub struct App {
     pub next_drip: f32 = 0.0
     pub pictures: Vec<Photo> = []
     pub setup: Setup = Setup {}
+    /// The global shortcut is registered.
+    pub hotkey_live: bool = false
     pub asks: Vec<Ask> = []
     pub log: Vec<str> = []
 }
@@ -252,7 +254,7 @@ priv fn App.open_note(mut a: App, id: notes.NoteId) -> u64 needs { std.sys.Fs } 
     a.open.len() - 1
 }
 
-priv fn App.relist(mut a: App) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+pub fn App.relist(mut a: App) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
     match try a.store.list() {
         .Ok(all) => a.notes = all
         .Err(_) => a.say("cannot list the notes")
@@ -388,6 +390,26 @@ pub fn App.delete_note(mut a: App, id: notes.NoteId) needs { std.sys.Fs, std.sys
 }
 
 /// Notes edited, added or removed by something else.
+/// Moves into another notes folder, on `note` if it came along.
+pub fn App.live_in(mut a: App, move store: notes.Store, note: Option<notes.NoteId>) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    a.store = store
+    a.leaving = .None
+    a.bump = .None
+    a.swipe = prefs.SwipeTracker {}
+    a.pictures.clear()
+    a.relist()
+    if a.notes.is_empty() {
+        if (try a.store.create(.None, "")) is .Err(_) { a.say("cannot create a note") }
+        a.relist()
+    }
+    let first = if a.notes.is_empty() { a.current.clone() } else { a.notes[0].id.clone() }
+    let to = if note is .Some(n) { n.clone() } else { first.clone() }
+    a.open.clear()
+    a.current = if a.note_at(to) is .Some(_) { to.clone() } else { first.clone() }
+    let _ = a.open_note(a.current.clone())
+    a.save_state()
+}
+
 pub fn App.reload(mut a: App) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
     a.relist()
     let resaved = false
@@ -526,7 +548,7 @@ pub fn App.toggle_panel(mut a: App, win: Win) needs { std.sys.Fs, std.sys.Clock,
             a.picker.wash.jump(a.picker.wash.to)
             a.picker.reveal()
         }
-        .Settings => a.setup = Setup {}
+        .Settings => a.open_setup()
         _ => {}
     }
     a.open_panel(win)

@@ -56,4 +56,3 @@ pub fn App.use_rates(mut a: App, rates: prefs.Rates) {
     }
 }
 
-pub fn App.folder_chosen(mut _a: App, _path: str) {}

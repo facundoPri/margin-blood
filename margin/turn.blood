@@ -185,7 +185,7 @@ priv fn Stage.serve(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { ui.Win
             .Emoji => {
                 let _ = desk.Host.emoji()
             }
-            .Hotkey => {}
+            .Hotkey { spec } => s.app.hotkey_set(spec, .Some("not here"))
             .Quit => s.quit = true
         }
     }

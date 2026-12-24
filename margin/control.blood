@@ -6,4 +6,59 @@ namespace margin
 pub enum Control {
     Close
     Appearance { value: prefs.Appearance }
+    Accent { value: prefs.AccentSource }
+    Slot { slot: prefs.Slot }
+    Theme { index: u64 }
+    NewTheme
+    Duplicate
+    StartRename
+    /// The name being edited.
+    NameField
+    SaveName
+    DeleteTheme
+    Mode { value: prefs.MaterialMode }
+    Knob { knob: prefs.Knob }
+    /// Opens and closes a color's sliders.
+    Swatch { role: prefs.ColorRole }
+    Hex { role: prefs.ColorRole }
+    Restore { role: prefs.ColorRole }
+    Preset { role: prefs.ColorRole, index: u64 }
+    Auto { role: prefs.ColorRole }
+    /// Hue, saturation or lightness of a color.
+    Channel { role: prefs.ColorRole, part: Part }
+    Blood { part: BloodPart }
+    BloodAmount
+    Splatter
+    Wipe
+    FormatBar
+    HideOnBlur
+    Record
+    CancelRecord
+    ChooseFolder
+    DefaultFolder
+    MoveNotes
+    UseFolder
+    KeepFolder
+    OpenFile
 }
+
+@derive(Copy, Eq, Show)
+pub enum Part { Hue, Saturation, Lightness }
+
+/// A switch of blood mode.
+@derive(Copy, Eq, Show)
+pub enum BloodPart { Enabled, Drips, Heartbeat, Still }
+
+pub fn BloodPart.of(part: BloodPart, s: prefs.BloodSettings) -> bool {
+    match part {
+        .Enabled => s.enabled
+        .Drips => s.drips
+        .Heartbeat => s.heartbeat
+        .Still => s.reduce_motion
+    }
+}
+
+/// Controls the arrow keys move.
+pub fn Control.slides(c: Control) -> bool { c is .Knob { .. } || c is .Channel { .. } || c is .BloodAmount }
+
+pub fn Control.types(c: Control) -> bool { c is .Hex { .. } || c is .NameField }

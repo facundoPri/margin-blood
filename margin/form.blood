@@ -1,0 +1,147 @@
+//! Laying out the settings panel: rows from the top down, each control where
+//! the pointer and Tab can find it.
+
+namespace margin
+
+@derive(Copy)
+pub struct Stop {
+    pub control: Control
+    pub at: ui.Rect
+}
+
+pub struct Form {
+    pub x: f32
+    pub w: f32
+    /// Where the next row goes.
+    pub y: f32
+    pub skin: Skin
+    pub hover: Option<Target>
+    /// The control with the keyboard, when Tab brought it there.
+    pub ring: Option<Control>
+    /// The controls in the order Tab visits them.
+    pub stops: Vec<Stop> = []
+}
+
+pub fn Form.hovered(f: Form, c: Control) -> bool { f.hover == .Some(Target.Setting { control: c }) }
+
+/// Makes `at` control `c`.
+pub fn Form.stop(mut f: Form, mut p: Paper, c: Control, at: ui.Rect, radius: f32 = prefs.SETTINGS_BUTTON_RADIUS) {
+    p.hit(at, .Setting { control: c })
+    f.stops.push(Stop { control: c, at })
+    if f.ring == .Some(c) { p.frame(grown(at, 2.0), ui.Color.clear(), f.skin.text, radius + 2.0, 1.5) }
+}
+
+pub fn Form.row(f: Form, h: f32) -> ui.Rect { ui.Rect.new(f.x, f.y, f.w, h) }
+
+pub fn Form.section(mut f: Form, mut p: Paper, title: str) {
+    p.text(f.row(16.0), title.upper(), prefs.POPOVER_HEADER_TEXT, f.skin.text_dim, FACE_SEMIBOLD)
+    f.y += 26.0
+}
+
+pub fn Form.group(mut f: Form, mut p: Paper, title: str) {
+    f.y += 6.0
+    p.text(f.row(14.0), title, 11.0, f.skin.text_dim, FACE_SEMIBOLD)
+    f.y += 22.0
+}
+
+/// A control's name over what it does.
+pub fn Form.label(f: Form, mut p: Paper, name: str, hint: str, w: f32) needs { Ink } {
+    p.text(ui.Rect.new(f.x, f.y, w, 16.0), elide(name, 12.5, FACE_BODY, w), 12.5, f.skin.text)
+    p.text(ui.Rect.new(f.x, f.y + 16.0, w, 14.0), elide(hint, prefs.SETTINGS_HINT_TEXT, FACE_BODY, w), prefs.SETTINGS_HINT_TEXT, f.skin.text_dim)
+}
+
+/// Words over as many lines as they take.
+pub fn Form.note(mut f: Form, mut p: Paper, text: str, ink: ui.Color, w: f32, inset: f32 = 0.0) needs { Ink } {
+    let line = ""
+    for word in text.split(" ") {
+        let longer = if line == "" { word.clone() } else { "$line $word" }
+        if line != "" && text_width(longer, prefs.SETTINGS_SMALL_TEXT, FACE_BODY) > w {
+            p.text(ui.Rect.new(f.x + inset, f.y, w, 16.0), line, prefs.SETTINGS_SMALL_TEXT, ink)
+            f.y += 16.0
+            line = word.clone()
+        } else {
+            line = longer
+        }
+    }
+    p.text(ui.Rect.new(f.x + inset, f.y, w, 16.0), line, prefs.SETTINGS_SMALL_TEXT, ink)
+    f.y += 16.0
+}
+
+pub fn Form.problem(mut f: Form, mut p: Paper, text: str) needs { Ink } {
+    p.icon(.CircleX, f.x, f.y + 1.5, 13.0, f.skin.accent)
+    f.note(mut p, text, f.skin.text, f.w - 19.0, 19.0)
+    f.y += 4.0
+}
+
+/// A button ending at `right`; answers where it starts.
+pub fn Form.button(mut f: Form, mut p: Paper, c: Control, text: str, right: f32, y: f32, primary: bool = false) -> f32 needs { Ink } {
+    let w = text_width(text, prefs.SETTINGS_SMALL_TEXT, FACE_BODY) + 22.0
+    let at = ui.Rect.new(right - w, y, w, prefs.SETTINGS_BUTTON_HEIGHT)
+    let s = f.skin
+    let over = f.hovered(c)
+    let fill = if primary { if over { s.selection } else { s.accent_wash } } else if over { s.pressed } else { s.hover }
+    p.fill(at, fill, prefs.SETTINGS_BUTTON_RADIUS)
+    p.text(at, text, prefs.SETTINGS_SMALL_TEXT, if primary { s.accent } else { s.text }, FACE_BODY, .Center)
+    f.stop(mut p, c, at)
+    at.x
+}
+
+pub struct Choice {
+    pub control: Control
+    pub text: str
+    pub on: bool
+}
+
+/// Choices side by side, ending at `right`, at most `most` wide.
+pub fn Form.segments(mut f: Form, mut p: Paper, choices: [Choice], right: f32, y: f32, most: f32) needs { Ink } {
+    let widths: Vec<f32> = []
+    let total: f32 = 4.0 + 2.0 * (choices.len - 1).to_f32()
+    let each = (most - total) / choices.len.to_f32()
+    for i in 0..choices.len {
+        let w = std.f32.min(text_width(choices[i].text, prefs.SETTINGS_SMALL_TEXT, FACE_BODY) + 20.0, each)
+        widths.push(w)
+        total += w
+    }
+    let s = f.skin
+    p.fill(ui.Rect.new(right - total, y, total, prefs.SETTINGS_BUTTON_HEIGHT + 2.0), s.hover, prefs.SETTINGS_BUTTON_RADIUS + 2.0)
+    let x = right - total + 2.0
+    for i in 0..choices.len {
+        let at = ui.Rect.new(x, y + 2.0, widths[i], prefs.SETTINGS_BUTTON_HEIGHT - 2.0)
+        let on = choices[i].on
+        if on { p.fill(at, s.pressed, prefs.SETTINGS_BUTTON_RADIUS) }
+        let ink = if on || f.hovered(choices[i].control) { s.text } else { s.text_dim }
+        p.text(at, elide(choices[i].text, prefs.SETTINGS_SMALL_TEXT, FACE_BODY, at.w - 8.0), prefs.SETTINGS_SMALL_TEXT, ink, FACE_BODY, .Center)
+        f.stop(mut p, choices[i].control, at)
+        x += widths[i] + 2.0
+    }
+}
+
+/// A named switch.
+pub fn Form.switch(mut f: Form, mut p: Paper, c: Control, name: str, hint: str, on: bool) needs { Ink } {
+    f.label(mut p, name, hint, f.w - 60.0)
+    let s = f.skin
+    let w = prefs.SETTINGS_TOGGLE_WIDTH
+    let h = prefs.SETTINGS_TOGGLE_HEIGHT
+    let at = ui.Rect.new(f.x + f.w - w, f.y + 6.0, w, h)
+    p.fill(at, if on { s.accent } else { s.pressed }, h / 2.0)
+    let knob = h - 6.0
+    p.fill(ui.Rect.new(if on { at.x + w - knob - 3.0 } else { at.x + 3.0 }, at.y + 3.0, knob, knob), if on { s.check_mark } else { s.text_dim }, knob / 2.0)
+    f.stop(mut p, c, at, h / 2.0)
+    f.y += 38.0
+}
+
+/// A track with a thumb at `share` of the way, from 0 to 1.
+pub fn Form.slider(mut f: Form, mut p: Paper, c: Control, at: ui.Rect, share: f32, plain: bool = true) {
+    let s = f.skin
+    let mid = at.y + at.h / 2.0
+    let thumb = prefs.SETTINGS_THUMB
+    let x = at.x + thumb / 2.0 + std.f32.clamp(share, 0.0, 1.0) * (at.w - thumb)
+    if plain {
+        let track = prefs.SETTINGS_TRACK_HEIGHT
+        p.fill(ui.Rect.new(at.x, mid - track / 2.0, at.w, track), s.hover, track / 2.0)
+        p.fill(ui.Rect.new(at.x, mid - track / 2.0, x - at.x, track), s.accent, track / 2.0)
+    }
+    p.fill(ui.Rect.new(x - thumb / 2.0, mid - thumb / 2.0, thumb, thumb), s.text, thumb / 2.0)
+    if !plain { p.frame(ui.Rect.new(x - thumb / 2.0, mid - thumb / 2.0, thumb, thumb), ui.Color.clear(), s.surface_estimate, thumb / 2.0, 1.5) }
+    f.stop(mut p, c, at)
+}

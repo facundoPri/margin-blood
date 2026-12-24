@@ -1,0 +1,389 @@
+//! Drawing the settings panel.
+
+namespace margin
+
+/// Tiles in a row.
+priv const TILES: u64 = 6
+
+/// Draws the panel; answers its controls and how tall everything is.
+pub fn App.paint_setup(a: App, mut p: Paper, skin: Skin, caret: f32) -> (Vec<Stop>, f32) needs { Ink, std.sys.Env } {
+    let (w, h) = SETUP_SIZE
+    let head = prefs.SETTINGS_HEADER_HEIGHT
+    let pad = prefs.SETTINGS_PAD_X
+    let start = head + 12.0 - a.setup.scroll
+    let f = Form { x: pad, w: w - 2.0 * pad, y: start, skin, hover: a.sheet_hover, ring: if a.setup.ring { a.setup.focus } else { .None } }
+    p.plane(.Some(ui.Rect.new(0.0, head, w, h - head)))
+    a.paint_looks(mut p, mut f, caret)
+    a.paint_bleeding(mut p, mut f)
+    f.y += prefs.SETTINGS_SECTION_GAP
+    f.section(mut p, "Editor")
+    f.switch(mut p, .FormatBar, "Show formatting bar", "The formatting buttons over the note; ⌘K toggles it too", a.settings.show_format_bar)
+    f.switch(mut p, .HideOnBlur, "Hide when another app is used", "Margin leaves when you click elsewhere", a.settings.hide_on_blur)
+    f.y += prefs.SETTINGS_SECTION_GAP - 8.0
+    a.paint_shortcut(mut p, mut f)
+    f.y += prefs.SETTINGS_SECTION_GAP
+    a.paint_folder(mut p, mut f)
+    f.y += prefs.SETTINGS_SECTION_GAP
+    let link = ui.Rect.new(f.x, f.y, text_width("Open settings.json", prefs.SETTINGS_SMALL_TEXT, FACE_BODY), 16.0)
+    p.text(link, "Open settings.json", prefs.SETTINGS_SMALL_TEXT, if f.hovered(.OpenFile) { skin.text } else { skin.text_dim })
+    f.stop(mut p, .OpenFile, link)
+    f.y += 32.0
+    let length = f.y - start + 12.0
+    // The header, over what scrolls under it.
+    p.plane()
+    p.text(ui.Rect.new(pad, 0.0, 200.0, head), "Settings", prefs.POPOVER_FIELD_TEXT, skin.text, FACE_SEMIBOLD)
+    let side = prefs.TITLE_BUTTON
+    let close = ui.Rect.new(w - pad + 8.0 - side, (head - side) / 2.0, side, side)
+    if f.hovered(.Close) { p.fill(close, skin.hover, prefs.TITLE_BUTTON_RADIUS) }
+    p.icon_in(.CircleX, close, prefs.TITLE_ICON, skin.title_icon)
+    f.stop(mut p, .Close, close)
+    p.fill(ui.Rect.new(0.0, head - 1.0, w, 1.0), skin.hairline)
+    (f.stops, length)
+}
+
+priv fn choice(control: Control, text: str, on: bool) -> Choice { Choice { control, text: text.clone(), on } }
+
+priv fn App.paint_looks(a: App, mut p: Paper, mut f: Form, caret: f32) needs { Ink } {
+    let s = a.settings
+    let right = f.x + f.w
+    f.section(mut p, "Appearance")
+    f.label(mut p, "Appearance", "System follows macOS, Auto included", 200.0)
+    let looks: [Choice; 3] = [
+        choice(.Appearance { value: .System }, "System", s.appearance == .System)
+        choice(.Appearance { value: .Light }, "Light", s.appearance == .Light)
+        choice(.Appearance { value: .Dark }, "Dark", s.appearance == .Dark)
+    ]
+    f.segments(mut p, looks, right, f.y + 2.0, 220.0)
+    f.y += 40.0
+    f.label(mut p, "Accent", "The theme’s accent, or the macOS one", 230.0)
+    let accents: [Choice; 2] = [
+        choice(.Accent { value: .Theme }, "Theme", s.accent == .Theme)
+        choice(.Accent { value: .System }, "macOS", s.accent == .System)
+    ]
+    f.segments(mut p, accents, right, f.y + 2.0, 160.0)
+    f.y += 40.0
+    f.label(mut p, "Themes", "Choose a slot, then a theme for it (· is showing now)", f.w)
+    f.y += 36.0
+    let showing = s.appearance.slot(a.system.dark)
+    let look = s.look()
+    let slots: Vec<Choice> = []
+    for slot in prefs.SLOTS {
+        let mark = if slot == .Light { "☀" } else { "☾" }
+        let dot = if slot == showing { " ·" } else { "" }
+        slots.push(choice(.Slot { slot }, "$mark ${look.theme(slot)}$dot", a.setup.slot == slot))
+    }
+    let widths: f32 = 6.0
+    for c in slots { widths += std.f32.min(text_width(c.text, prefs.SETTINGS_SMALL_TEXT, FACE_BODY) + 20.0, (f.w - 6.0) / 2.0) }
+    f.segments(mut p, slots, f.x + widths, f.y, f.w)
+    f.y += 38.0
+    a.paint_tiles(mut p, mut f)
+    if !a.edited_builtin() { a.paint_name(mut p, mut f, caret) }
+    a.paint_preview(mut p, mut f)
+    f.y += 10.0
+    a.paint_theme_editor(mut p, mut f, caret)
+}
+
+priv fn App.paint_tiles(a: App, mut p: Paper, mut f: Form) needs { Ink } {
+    let edited = a.edited().name
+    let n = a.builtins.len() + a.settings.custom_themes.len()
+    let w = prefs.SETTINGS_SWATCH_WIDTH
+    let h = prefs.SETTINGS_SWATCH_HEIGHT
+    let gap = (f.w - w * TILES.to_f32()) / (TILES - 1).to_f32()
+    for i in 0..n + 1 {
+        let at = ui.Rect.new(f.x + (i % TILES).to_f32() * (w + gap), f.y + (i / TILES).to_f32() * (h + 41.0), w, h)
+        let words = "New Theme"
+        let on = false
+        if i < n {
+            let t = a.tile(i)
+            on = t.name == edited
+            words = t.name.clone()
+            p.frame(at, ink(t.color(1.0).to_rgb()), f.skin.popover_border, prefs.SETTINGS_SWATCH_RADIUS)
+            p.fill(ui.Rect.new(at.x + 7.0, at.y + h - 16.0, 9.0, 9.0), ink(t.accent().to_rgb()), 4.5)
+            p.fill(ui.Rect.new(at.x + 20.0, at.y + h - 16.0, 9.0, 9.0), ink(t.result().to_rgb()), 4.5)
+            if on { p.frame(grown(at, 3.0), ui.Color.clear(), f.skin.accent, prefs.SETTINGS_SWATCH_RADIUS + 3.0, 2.0) }
+            f.stop(mut p, .Theme { index: i }, at, prefs.SETTINGS_SWATCH_RADIUS)
+        } else {
+            p.frame(at, if f.hovered(.NewTheme) { f.skin.hover } else { ui.Color.clear() }, f.skin.popover_border, prefs.SETTINGS_SWATCH_RADIUS)
+            p.icon_in(.Plus, at, 14.0, f.skin.text_dim)
+            f.stop(mut p, .NewTheme, at, prefs.SETTINGS_SWATCH_RADIUS)
+        }
+        let (first, rest) = prefs.chip_lines(words)
+        let tone = if on { f.skin.text } else { f.skin.text_dim }
+        p.text(ui.Rect.new(at.x, at.y + h + 5.0, w, 14.0), elide(first, prefs.SETTINGS_CHIP_TEXT, FACE_BODY, w), prefs.SETTINGS_CHIP_TEXT, tone)
+        if rest is .Some(more) { p.text(ui.Rect.new(at.x, at.y + h + 19.0, w, 14.0), elide(more, prefs.SETTINGS_CHIP_TEXT, FACE_BODY, w), prefs.SETTINGS_CHIP_TEXT, tone) }
+    }
+    f.y += (n / TILES + 1).to_f32() * (h + 41.0)
+}
+
+priv fn App.paint_field(a: App, mut p: Paper, mut f: Form, c: Control, at: ui.Rect, shown: str, caret: f32) needs { Ink } {
+    let on = a.setup.focus == .Some(c)
+    p.frame(at, f.skin.hover, if on { f.skin.accent } else { f.skin.hairline }, prefs.SETTINGS_BUTTON_RADIUS)
+    f.stop(mut p, c, at)
+    let inner = ui.Rect.new(at.x + 8.0, at.y, at.w - 14.0, at.h)
+    if on {
+        a.setup.field.paint(mut p, f.skin, inner, prefs.SETTINGS_SMALL_TEXT, "", true, caret)
+    } else {
+        p.text(inner, shown, prefs.SETTINGS_SMALL_TEXT, f.skin.text)
+    }
+}
+
+priv fn App.paint_name(a: App, mut p: Paper, mut f: Form, caret: f32) needs { Ink } {
+    let right = f.x + f.w
+    if a.setup.renaming {
+        let left = f.button(mut p, .SaveName, "Save", right, f.y, true)
+        a.paint_field(mut p, mut f, .NameField, ui.Rect.new(f.x, f.y, left - 8.0 - f.x, prefs.SETTINGS_BUTTON_HEIGHT), "", caret)
+    } else {
+        let left = f.button(mut p, .DeleteTheme, "Delete", right, f.y)
+        let more = f.button(mut p, .StartRename, "Rename", left - 6.0, f.y)
+        let room = more - 8.0 - f.x
+        p.text(ui.Rect.new(f.x, f.y, room, prefs.SETTINGS_BUTTON_HEIGHT), elide(a.edited().name, prefs.SETTINGS_TEXT, FACE_MEDIUM, room), prefs.SETTINGS_TEXT, f.skin.text, FACE_MEDIUM)
+    }
+    f.y += 32.0
+    if a.setup.rename_error != "" { f.problem(mut p, a.setup.rename_error) }
+}
+
+/// The color the pointer or the sliders are on.
+priv fn App.marked(a: App) -> Option<prefs.ColorRole> {
+    if a.setup.picking is .Some(_) { return a.setup.picking }
+    match a.sheet_hover {
+        .Some(.Setting { control: .Swatch { role } }) => .Some(role)
+        .Some(.Setting { control: .Preset { role, .. } }) => .Some(role)
+        .Some(.Setting { control: .Hex { role } }) => .Some(role)
+        .Some(.Setting { control: .Auto { role } }) => .Some(role)
+        .Some(.Setting { control: .Restore { role } }) => .Some(role)
+        _ => .None
+    }
+}
+
+/// A small note in the edited theme, with the parts a color affects outlined.
+priv fn App.paint_preview(a: App, mut p: Paper, mut f: Form) needs { Ink } {
+    let s = Skin.of(prefs.Palette.derive(prefs.painted(a.edited(), a.settings.accent, a.system)))
+    let mark = a.marked()
+    let at = f.row(178.0)
+    p.frame(at, s.surface_estimate, if mark == .Some(prefs.ColorRole.Material) { s.text } else { s.hairline }, prefs.SETTINGS_PREVIEW_RADIUS)
+    let x = at.x + 13.0
+    let right = at.x + at.w - 13.0
+    let t = prefs.SETTINGS_TEXT
+    let y = at.y + 9.0
+    say(mut p, s, x, y, "Weekend", 15.0, s.text, FACE_SEMIBOLD, mark == .Some(prefs.ColorRole.Text))
+    y += 24.0
+    say(mut p, s, x, y, "Saturday · 3 things", prefs.SETTINGS_SMALL_TEXT, s.text_dim, FACE_BODY, mark == .Some(prefs.ColorRole.TextDim))
+    y += 24.0
+    let box = prefs.CHECKBOX_SIZE
+    let task = mark == .Some(prefs.ColorRole.Task)
+    let body = x + box + 9.0
+    for done in [true, false] {
+        let square = ui.Rect.new(x + 1.0, y + (20.0 - box) / 2.0, box, box)
+        if done {
+            p.fill(square, ui.Color.scale_alpha(s.checkbox, prefs.CHECKED_OPACITY), prefs.CHECKBOX_RADIUS)
+            let (cx, cy) = (square.x + box / 2.0, square.y + box / 2.0)
+            p.stroke((cx - 3.2, cy + 0.2), (cx - 1.0, cy + 2.4), 1.8, s.check_mark)
+            p.stroke((cx - 1.0, cy + 2.4), (cx + 3.2, cy - 2.4), 1.8, s.check_mark)
+        } else {
+            p.frame(square, ui.Color.clear(), s.checkbox_stroke, prefs.CHECKBOX_RADIUS, prefs.CHECKBOX_STROKE)
+        }
+        if task { p.frame(grown(square, 2.0), ui.Color.clear(), s.text, 5.0) }
+        let accent = mark == .Some(prefs.ColorRole.Accent)
+        if done {
+            let next = say(mut p, s, body, y, "Book", t, ui.Color.scale_alpha(s.text, prefs.CHECKED_OPACITY), FACE_BODY, false)
+            say(mut p, s, next + 4.0, y, "the cabin", t, ui.Color.scale_alpha(s.accent, prefs.CHECKED_OPACITY), FACE_BODY, accent)
+        } else {
+            let next = say(mut p, s, body, y, "Run", t, s.text, FACE_BODY, false)
+            let w = text_width("trip.sh", 12.0, FACE_MONO) + 8.0
+            p.fill(ui.Rect.new(next + 4.0, y + 1.0, w, 18.0), s.inline_code_bg, 4.0)
+            say(mut p, s, next + 8.0, y, "trip.sh", 12.0, s.code_text, FACE_MONO, mark == .Some(prefs.ColorRole.CodeBg) || mark == .Some(prefs.ColorRole.CodeText))
+            let sel = next + 4.0 + w + 5.0
+            let sw = text_width("first", t, FACE_BODY)
+            p.fill(ui.Rect.new(sel, y + 1.0, sw, 18.0), s.selection, 2.0)
+            say(mut p, s, sel, y, "first", t, s.text, FACE_BODY, accent)
+            p.fill(ui.Rect.new(sel + sw + 1.0, y + 2.0, 1.5, 15.0), s.accent, 1.0)
+        }
+        y += 24.0
+    }
+    say(mut p, s, x, y, "Fuel 3 × 42.50", t, s.text, FACE_BODY, false)
+    let rw = text_width("127.50", t, FACE_DIGITS)
+    say(mut p, s, right - rw, y, "127.50", t, s.result, FACE_DIGITS, mark == .Some(prefs.ColorRole.Result))
+    y += 26.0
+    let coded = mark == .Some(prefs.ColorRole.CodeBg) || mark == .Some(prefs.ColorRole.CodeText)
+    p.frame(ui.Rect.new(x, y, right - x, 26.0), s.code_bg, if coded { s.text } else { s.code_border }, 6.0)
+    p.text(ui.Rect.new(x + 9.0, y, right - x, 26.0), "let fuel = 3 * 42.5;", 12.0, s.code_text, FACE_MONO)
+    f.y += at.h
+}
+
+/// Words in the preview, outlined when `on`; answers where they end.
+priv fn say(mut p: Paper, s: Skin, x: f32, y: f32, text: str, size: f32, color: ui.Color, face: u8, on: bool) -> f32 needs { Ink } {
+    let w = text_width(text, size, face)
+    p.text(ui.Rect.new(x, y, w + 20.0, 20.0), text, size, color, face)
+    if on { p.frame(ui.Rect.new(x - 3.0, y, w + 6.0, 20.0), ui.Color.clear(), s.text, 4.0) }
+    x + w
+}
+
+priv fn App.paint_theme_editor(a: App, mut p: Paper, mut f: Form, caret: f32) needs { Ink } {
+    let spec = a.edited()
+    if a.edited_builtin() {
+        let left = f.button(mut p, .Duplicate, "Duplicate to Edit", f.x + f.w, f.y)
+        f.note(mut p, "${spec.name} is built in. Duplicate it to change its colors.", f.skin.text_dim, left - f.x - 12.0)
+        f.y += 8.0
+        return
+    }
+    f.group(mut p, "Window")
+    f.label(mut p, "Material", "How the window background is made", 200.0)
+    let modes: [Choice; 3] = [
+        choice(.Mode { value: .Clear }, "Clear", spec.mode == .Clear)
+        choice(.Mode { value: .Regular }, "Regular", spec.mode == .Regular)
+        choice(.Mode { value: .Solid }, "Solid", spec.mode == .Solid)
+    ]
+    f.segments(mut p, modes, f.x + f.w, f.y + 2.0, 220.0)
+    f.y += 40.0
+    a.paint_color(mut p, mut f, spec, .Material, caret)
+    if spec.glass() {
+        f.group(mut p, "Glass")
+        a.paint_slider(mut p, mut f, .Knob { knob: .Opacity }, "Opacity", "How much of the desktop shows through")
+        a.paint_slider(mut p, mut f, .Knob { knob: .Tint }, "Glass tint", "The color of the native glass")
+    }
+    f.group(mut p, "Text")
+    a.paint_color(mut p, mut f, spec, .Text, caret)
+    a.paint_color(mut p, mut f, spec, .TextDim, caret)
+    f.group(mut p, "Accent")
+    a.paint_color(mut p, mut f, spec, .Accent, caret)
+    f.group(mut p, "Math results")
+    a.paint_color(mut p, mut f, spec, .Result, caret)
+    f.group(mut p, "Code")
+    a.paint_color(mut p, mut f, spec, .CodeBg, caret)
+    a.paint_color(mut p, mut f, spec, .CodeText, caret)
+    f.group(mut p, "Tasks")
+    a.paint_color(mut p, mut f, spec, .Task, caret)
+    f.note(mut p, "Restore puts a color back to what it was when Settings opened.", f.skin.text_dim, f.w)
+}
+
+priv fn App.paint_slider(a: App, mut p: Paper, mut f: Form, c: Control, name: str, hint: str) needs { Ink } {
+    f.label(mut p, name, hint, f.w)
+    let (value, end) = a.slider_at(c)
+    let wide = f.w - prefs.SETTINGS_VALUE_WIDTH - 8.0
+    f.slider(mut p, c, ui.Rect.new(f.x, f.y + 33.0, wide, prefs.SETTINGS_SLIDER_HEIGHT), value / end)
+    p.text(ui.Rect.new(f.x + f.w - prefs.SETTINGS_VALUE_WIDTH, f.y + 33.0, prefs.SETTINGS_VALUE_WIDTH, prefs.SETTINGS_SLIDER_HEIGHT), "${std.f32.round(value).to_u32()}%", prefs.SETTINGS_SMALL_TEXT, f.skin.text_dim, FACE_DIGITS, .Right)
+    f.y += 60.0
+}
+
+priv fn App.paint_color(a: App, mut p: Paper, mut f: Form, spec: prefs.ThemeSpec, role: prefs.ColorRole, caret: f32) needs { Ink } {
+    let (name, hint) = role.meta()
+    let shown = prefs.shown_color(spec, role)
+    let set = spec.color_of(role)
+    let open = a.setup.picking == .Some(role)
+    let right = f.x + f.w
+    if set != a.original_color(role) { right = f.button(mut p, .Restore { role }, "Restore", right, f.y + 2.0) - 6.0 }
+    let hex = ui.Rect.new(right - prefs.SETTINGS_HEX_FIELD_WIDTH, f.y + 2.0, prefs.SETTINGS_HEX_FIELD_WIDTH, prefs.SETTINGS_BUTTON_HEIGHT)
+    let side = prefs.SETTINGS_COLOR_SWATCH
+    let swatch = ui.Rect.new(hex.x - 6.0 - side, f.y + 2.0, side, side)
+    p.frame(swatch, ink(shown.to_hsla(1.0).to_rgb()), if open { f.skin.accent } else { f.skin.popover_border }, 6.0)
+    f.stop(mut p, .Swatch { role }, swatch)
+    a.paint_field(mut p, mut f, .Hex { role }, hex, prefs.format_hex(shown), caret)
+    f.label(mut p, name, hint, swatch.x - 8.0 - f.x)
+    f.y += 36.0
+    if open { a.paint_channels(mut p, mut f, role, shown) }
+    let x = f.x
+    let dot = prefs.SETTINGS_PRESET_SWATCH
+    let presets = role.presets()
+    for i in 0..presets.len() {
+        let color = prefs.Hsl.from_rgb(presets[i])
+        let on = set is .Some(_) && prefs.format_hex(color) == prefs.format_hex(shown)
+        let at = ui.Rect.new(x, f.y + 1.0, dot, dot)
+        p.frame(at, ink(color.to_hsla(1.0).to_rgb()), if on { f.skin.text } else { f.skin.popover_border }, dot / 2.0)
+        f.stop(mut p, .Preset { role, index: i }, at, dot / 2.0)
+        x += dot + 6.0
+    }
+    if role.optional() {
+        let w = text_width("Auto", prefs.SETTINGS_HINT_TEXT, FACE_BODY) + 16.0
+        let at = ui.Rect.new(x, f.y, w, dot + 2.0)
+        let on = set is .None
+        p.frame(at, ui.Color.clear(), if on { f.skin.text } else { f.skin.popover_border }, (dot + 2.0) / 2.0)
+        p.text(at, "Auto", prefs.SETTINGS_HINT_TEXT, if on { f.skin.text } else { f.skin.text_dim }, FACE_BODY, .Center)
+        f.stop(mut p, .Auto { role }, at, (dot + 2.0) / 2.0)
+    }
+    f.y += 28.0
+    if a.setup.hex_error == .Some(role) { f.problem(mut p, "Not a color: type a hex like #5fd4ae.") }
+}
+
+/// Hue, saturation and lightness, each over the colors it goes through.
+priv fn App.paint_channels(a: App, mut p: Paper, mut f: Form, role: prefs.ColorRole, shown: prefs.Hsl) needs { Ink } {
+    for part in [Part.Hue, Part.Saturation, Part.Lightness] {
+        let c: Control = .Channel { role, part }
+        let at = ui.Rect.new(f.x, f.y, f.w, prefs.SETTINGS_SLIDER_HEIGHT)
+        let steps: u64 = 48
+        let wide = at.w / steps.to_f32()
+        for i in 0..steps {
+            let k = i.to_f32() / (steps - 1).to_f32()
+            let color = shown
+            match part {
+                .Hue => color.h = k * 359.9
+                .Saturation => color.s = k * 100.0
+                .Lightness => color.l = k * 100.0
+            }
+            let radius: f32 = if i == 0 || i == steps - 1 { 4.0 } else { 0.0 }
+            p.fill(ui.Rect.new(at.x + i.to_f32() * wide, at.y + 5.0, wide + 0.6, at.h - 10.0), ink(color.to_hsla(1.0).to_rgb()), radius)
+        }
+        let (value, end) = a.slider_at(c)
+        f.slider(mut p, c, at, value / end, false)
+        f.y += prefs.SETTINGS_SLIDER_HEIGHT + 3.0
+    }
+    f.y += 5.0
+}
+
+priv fn App.paint_bleeding(a: App, mut p: Paper, mut f: Form) needs { Ink } {
+    let s = a.settings.blood
+    f.y += prefs.SETTINGS_SECTION_GAP
+    f.section(mut p, "Blood")
+    f.switch(mut p, .Blood { part: .Enabled }, "Blood mode", "Cuts splatter, losses bleed, deleted notes flood; ⇧⌘B", s.enabled)
+    if !s.enabled { return }
+    a.paint_slider(mut p, mut f, .BloodAmount, "How much", "From a paper cut to a slaughter")
+    f.switch(mut p, .Blood { part: .Heartbeat }, "Heartbeat", "The edges beat faster the faster you type", s.heartbeat)
+    f.switch(mut p, .Blood { part: .Drips }, "Drips", "Blood runs down and collects at the bottom", s.drips)
+    f.switch(mut p, .Blood { part: .Still }, "Less motion", "Nothing slides, bounces or beats", s.reduce_motion)
+    let left = f.button(mut p, .Wipe, "Wipe Clean", f.x + f.w, f.y)
+    f.button(mut p, .Splatter, "Splatter", left - 6.0, f.y)
+    f.y += 30.0
+}
+
+priv fn App.paint_shortcut(a: App, mut p: Paper, mut f: Form) needs { Ink } {
+    f.section(mut p, "Shortcut")
+    let s = f.skin
+    let on = a.setup.recording
+    let left = f.button(mut p, if on { .CancelRecord } else { .Record }, if on { "Cancel" } else { "Record" }, f.x + f.w, f.y)
+    let chord = if on { "Type a shortcut…" } else { prefs.hotkey_label(a.settings.hotkey) }
+    let w = text_width(chord, prefs.SETTINGS_TEXT, FACE_BODY) + 22.0
+    let at = ui.Rect.new(left - 8.0 - w, f.y, w, prefs.SETTINGS_BUTTON_HEIGHT)
+    p.frame(at, if on { s.accent_wash } else { s.hover }, if on { s.accent } else { s.hairline }, prefs.SETTINGS_BUTTON_RADIUS)
+    p.text(at, chord, prefs.SETTINGS_TEXT, if on { s.accent } else { s.text }, FACE_BODY, .Center)
+    p.text(ui.Rect.new(f.x, f.y, at.x - f.x, prefs.SETTINGS_BUTTON_HEIGHT), "Show and hide Margin", prefs.SETTINGS_TEXT, s.text)
+    f.y += 32.0
+    if a.setup.hotkey_error != "" {
+        f.problem(mut p, a.setup.hotkey_error)
+    } else if on {
+        f.note(mut p, "Press ⌘, ⌃ or ⌥ with a key. Esc cancels.", s.text_dim, f.w)
+    } else if !a.hotkey_live {
+        f.problem(mut p, "Not active: another app may use it. Record a new one.")
+    }
+}
+
+priv fn App.paint_folder(a: App, mut p: Paper, mut f: Form) needs { Ink, std.sys.Env } {
+    f.section(mut p, "Notes Folder")
+    let s = f.skin
+    let right = f.x + f.w
+    if a.settings.notes_dir is .Some(_) { right = f.button(mut p, .DefaultFolder, "Use Default", right, f.y) - 6.0 }
+    let left = f.button(mut p, .ChooseFolder, "Choose…", right, f.y)
+    p.text(ui.Rect.new(f.x, f.y, left - f.x, prefs.SETTINGS_BUTTON_HEIGHT), elide(prefs.display_path(a.store.dir), prefs.SETTINGS_TEXT, FACE_BODY, left - 8.0 - f.x), prefs.SETTINGS_TEXT, s.text)
+    f.y += 32.0
+    if a.setup.pending is .Some(to) {
+        let at = f.row(104.0)
+        p.frame(at, s.accent_wash, s.hairline, prefs.SETTINGS_SWATCH_RADIUS)
+        p.text(ui.Rect.new(at.x + 10.0, at.y + 8.0, at.w - 20.0, 18.0), elide("Switch to ${prefs.display_path(to)}?", prefs.SETTINGS_TEXT, FACE_BODY, at.w - 20.0), prefs.SETTINGS_TEXT, s.text)
+        f.y += 30.0
+        f.note(mut p, "Move your notes there, or use the folder as it is and leave them here.", s.text_dim, at.w - 20.0, 10.0)
+        let y = at.y + at.h - 32.0
+        let l = f.button(mut p, .KeepFolder, "Cancel", at.x + at.w - 10.0, y)
+        let m = f.button(mut p, .UseFolder, "Just Use It", l - 6.0, y)
+        f.button(mut p, .MoveNotes, "Move My Notes", m - 6.0, y, true)
+        f.y = at.y + at.h + 8.0
+    }
+    if a.setup.status != "" { f.note(mut p, a.setup.status, s.text_dim, f.w) }
+}
