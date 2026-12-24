@@ -1,0 +1,285 @@
+//! What floats over the note: the title bar, the formatting pill, its menus
+//! and the little labels that explain a button.
+
+namespace margin
+
+pub struct Tip {
+    pub label: str
+    pub keys: str = ""
+}
+
+priv const TIP_TEXT: f32 = 11.5
+priv const CLOSE_RADIUS: f32 = 6.0
+
+/// What the title bar and the pill show.
+pub struct Bar {
+    pub title: str
+    pub pinned: bool = false
+    /// How shown the buttons are, 0–1.
+    pub chrome: f32 = 1.0
+    pub hover: Option<Target> = .None
+    pub pressed: Option<Target> = .None
+    pub w: f32
+    pub h: f32
+    pub shown: bool = true
+    /// How unfolded the pill is, 0–1.
+    pub open: f32 = 1.0
+    pub format: prefs.FormatState = prefs.FormatState {}
+    pub menu: Option<prefs.Menu> = .None
+    pub words: str = ""
+    /// Beats a minute, while the heart is worth showing.
+    pub bpm: Option<u32> = .None
+    pub phase: f32 = 0.0
+}
+
+/// The wash behind a button that is hovered or held.
+priv fn Bar.wash(b: Bar, skin: Skin, target: Target, on: bool) -> ui.Color {
+    if b.pressed == .Some(target) && b.hover == .Some(target) { return skin.pressed }
+    if b.hover == .Some(target) { return skin.hover }
+    if on { skin.accent_wash } else { ui.Color.clear() }
+}
+
+pub fn Bar.paint_title(b: Bar, mut p: Paper, skin: Skin) needs { Ink } {
+    let h = prefs.TITLE_BAR_HEIGHT
+    p.hit(ui.Rect.new(0.0, 0.0, b.w, h), .TitleBar)
+    let ink = blend(skin.title_rest, skin.title_hover, b.chrome)
+    let room = std.f32.max(b.w - 2.0 * prefs.title_side_inset() - (if b.pinned { 17.0 } else { 0.0 }), 20.0)
+    let title = elide(b.title, prefs.TITLE_TEXT, FACE_MEDIUM, room)
+    let tw = text_width(title, prefs.TITLE_TEXT, FACE_MEDIUM)
+    let whole = tw + (if b.pinned { 17.0 } else { 0.0 })
+    let x = (b.w - whole) / 2.0
+    p.text(ui.Rect.new(x, 0.0, tw + 20.0, h), title, prefs.TITLE_TEXT, ink, FACE_MEDIUM)
+    if b.pinned { p.icon(.Pin, x + tw + 5.0, (h - 12.0) / 2.0, 12.0, ink) }
+}
+
+/// The close button and the title bar's own, which show with the pointer.
+pub fn Bar.paint_buttons(b: Bar, mut p: Paper, skin: Skin) needs { Ink } {
+    if b.chrome <= 0.01 { return }
+    let h = prefs.TITLE_BAR_HEIGHT
+    let (cx, cy) = (prefs.TRAFFIC_LIGHT_POSITION.0 + CLOSE_RADIUS, h / 2.0)
+    let light = ui.Rect.new(cx - CLOSE_RADIUS, cy - CLOSE_RADIUS, 2.0 * CLOSE_RADIUS, 2.0 * CLOSE_RADIUS)
+    p.hit(grown(light, 5.0), .Close)
+    p.fill(light, ui.Color.scale_alpha(ui.Color.srgb(255, 95, 87, 1.0), b.chrome), CLOSE_RADIUS)
+    if b.hover == .Some(Target.Close) {
+        let ink = ui.Color.srgb(90, 8, 4, 0.8)
+        p.stroke((cx - 2.6, cy - 2.6), (cx + 2.6, cy + 2.6), 1.3, ink)
+        p.stroke((cx + 2.6, cy - 2.6), (cx - 2.6, cy + 2.6), 1.3, ink)
+    }
+    let side = prefs.TITLE_BUTTON
+    let x = b.w - prefs.TITLE_BUTTONS_INSET - 3.0 * side - 2.0 * prefs.TITLE_BUTTON_GAP
+    let buttons: [(prefs.Icon, prefs.Action); 3] = [(.Command, .ToggleActions), (.Notes, .ToggleSwitcher), (.Plus, .NewNote)]
+    for i in 0..3 {
+        let (icon, action) = buttons[i]
+        let at = ui.Rect.new(x, (h - side) / 2.0, side, side)
+        let target = Target.Do { action }
+        p.fill(at, ui.Color.scale_alpha(b.wash(skin, target, false), b.chrome), prefs.TITLE_BUTTON_RADIUS)
+        p.icon_in(icon, at, prefs.TITLE_ICON, ui.Color.scale_alpha(skin.title_icon, b.chrome))
+        p.hit(at, target)
+        x += side + prefs.TITLE_BUTTON_GAP
+    }
+}
+
+priv enum Piece {
+    Divider
+    Menu { menu: prefs.Menu, icon: prefs.Icon }
+    Command { command: prefs.FormatCommand }
+}
+
+priv fn pieces() -> Vec<Piece> {
+    [
+        .Divider,
+        .Menu { menu: .Heading, icon: .Heading },
+        .Menu { menu: .Style, icon: .TextCursor },
+        .Command { command: prefs.LINK_BUTTON },
+        .Command { command: prefs.IMAGE_BUTTON },
+        .Command { command: prefs.CODE_BUTTON },
+        .Divider,
+        .Command { command: prefs.CODE_BLOCK_BUTTON },
+        .Command { command: prefs.QUOTE_BUTTON },
+        .Divider,
+        .Menu { menu: .List, icon: .List },
+    ]
+}
+
+priv fn Piece.width(q: Piece) -> f32 { if q is .Divider { 5.0 } else { prefs.FORMAT_BUTTON_WIDTH } }
+
+/// The formatting pill at the bottom right, and the button in its corner.
+pub fn Bar.paint_pill(b: Bar, mut p: Paper, skin: Skin) needs { Ink } {
+    let bh = prefs.FORMAT_BAR_HEIGHT
+    let gap = prefs.FORMAT_BUTTON_GAP
+    let corner = ui.Rect.new(
+        b.w - prefs.CORNER_CENTER - prefs.CORNER_SIZE / 2.0,
+        b.h - prefs.CORNER_CENTER - prefs.CORNER_SIZE / 2.0,
+        prefs.CORNER_SIZE,
+        prefs.CORNER_SIZE,
+    )
+    let hide = Target.Do { action: .ToggleFormatBar }
+    if !b.shown {
+        if b.chrome <= 0.01 { return }
+        p.shadow(corner, prefs.CORNER_SIZE / 2.0, ui.Color.scale_alpha(skin.popover_shadow, b.chrome), 8.0, 2.0)
+        p.frame(corner, ui.Color.scale_alpha(skin.popover_bg, b.chrome), ui.Color.scale_alpha(skin.popover_border, b.chrome), prefs.CORNER_SIZE / 2.0)
+        p.fill(corner, ui.Color.scale_alpha(b.wash(skin, hide, false), b.chrome), prefs.CORNER_SIZE / 2.0)
+        p.icon_in(.Type, corner, 14.0, ui.Color.scale_alpha(skin.format_icon, b.chrome))
+        p.hit(corner, hide)
+        return
+    }
+    let parts = pieces()
+    let inner: f32 = 0.0
+    for q in parts { inner += q.width() + gap }
+    let label = if b.bpm is .Some(n) { "${b.words}  ·  $n bpm" } else { b.words.clone() }
+    let trace: f32 = if b.bpm is .Some(_) { 34.0 } else { 0.0 }
+    let words = if prefs.shows_word_count(b.open < 0.5, b.w) {
+        5.0 + gap + text_width(label, prefs.FORMAT_META_TEXT, FACE_BODY) + 12.0 + trace + gap
+    } else {
+        0.0
+    }
+    let w = 2.0 * prefs.PILL_PADDING + 2.0 + prefs.FORMAT_BUTTON_WIDTH + gap + inner * b.open + words + prefs.CORNER_SIZE
+    let pill = ui.Rect.new(b.w - prefs.PILL_RIGHT - w, b.h - prefs.PILL_INSET - bh, w, bh)
+    p.shadow(pill, bh / 2.0, skin.popover_shadow, 16.0, 4.0)
+    p.frame(pill, skin.popover_bg, skin.popover_border, bh / 2.0, prefs.PILL_BORDER)
+    p.hit(pill, .Surface)
+    let top = pill.y + (bh - prefs.FORMAT_BUTTON_HEIGHT) / 2.0
+    let x = pill.x + 1.0 + prefs.PILL_PADDING
+    let fold = ui.Rect.new(x, top, prefs.FORMAT_BUTTON_WIDTH, prefs.FORMAT_BUTTON_HEIGHT)
+    p.fill(fold, b.wash(skin, .Fold, false), 6.0)
+    p.text(fold, "Aa", 12.5, skin.format_icon, FACE_SEMIBOLD, .Center)
+    p.hit(fold, .Fold)
+    x += prefs.FORMAT_BUTTON_WIDTH + gap
+    if b.open > 0.01 {
+        // The buttons come out one after another as it unfolds.
+        let n = parts.len().to_f32()
+        for i in 0..parts.len() {
+            let q = parts[i]
+            let seen = std.f32.clamp(b.open * (1.0 + n * 0.12) - i.to_f32() * 0.12, 0.0, 1.0)
+            let at = ui.Rect.new(x, top + (1.0 - seen) * 6.0, q.width(), prefs.FORMAT_BUTTON_HEIGHT)
+            match q {
+                .Divider => p.fill(ui.Rect.new(x + 2.0, pill.y + (bh - 16.0) / 2.0, 1.0, 16.0), ui.Color.scale_alpha(skin.hairline, seen))
+                .Menu { menu, icon } => {
+                    let target = Target.OpenMenu { menu }
+                    let on = b.menu == .Some(menu) || b.menu_active(menu)
+                    p.fill(at, ui.Color.scale_alpha(b.wash(skin, target, on), seen), 6.0)
+                    p.icon_in(icon, at, prefs.FORMAT_ICON, ui.Color.scale_alpha(if on { skin.accent } else { skin.format_icon }, seen))
+                    if seen > 0.5 { p.hit(at, target) }
+                }
+                .Command { command } => {
+                    let target = Target.Do { action: command.action }
+                    let on = command.active(b.format)
+                    p.fill(at, ui.Color.scale_alpha(b.wash(skin, target, on), seen), 6.0)
+                    p.icon_in(command.icon, at, prefs.FORMAT_ICON, ui.Color.scale_alpha(if on { skin.accent } else { skin.format_icon }, seen))
+                    if seen > 0.5 { p.hit(at, target) }
+                }
+            }
+            x += (q.width() + gap) * b.open
+        }
+    }
+    if words > 0.0 {
+        p.fill(ui.Rect.new(x + 2.0, pill.y + (bh - 16.0) / 2.0, 1.0, 16.0), skin.hairline)
+        x += 5.0 + gap + 6.0
+        if trace > 0.0 {
+            paint_trace(mut p, ui.Rect.new(x, pill.y + 6.0, trace - 6.0, bh - 12.0), b.phase, skin.result)
+            x += trace
+        }
+        p.text(ui.Rect.new(x, pill.y, words + 40.0, bh), label, prefs.FORMAT_META_TEXT, skin.pill_meta)
+    }
+    let cross = ui.Rect.new(
+        corner.x + (corner.w - prefs.FORMAT_BUTTON_WIDTH) / 2.0,
+        corner.y + (corner.h - prefs.FORMAT_BUTTON_HEIGHT) / 2.0,
+        prefs.FORMAT_BUTTON_WIDTH,
+        prefs.FORMAT_BUTTON_HEIGHT,
+    )
+    p.fill(cross, b.wash(skin, hide, false), 6.0)
+    p.icon_in(.X, cross, prefs.FORMAT_ICON, skin.format_icon)
+    p.hit(corner, hide)
+}
+
+/// The heart's trace, running right to left.
+priv fn paint_trace(mut p: Paper, at: ui.Rect, phase: f32, ink: ui.Color) {
+    let steps: u64 = 24
+    let last = (at.x, at.y + at.h / 2.0)
+    for i in 0..steps + 1 {
+        let t = i.to_f32() / steps.to_f32()
+        let beat = phase + t * 1.6 - 1.6
+        let y = at.y + at.h * (0.62 - 0.52 * gore.ecg(beat - std.f32.floor(beat)))
+        let here = (at.x + t * at.w, y)
+        if i > 0 { p.stroke(last, here, 1.2, ui.Color.scale_alpha(ink, 0.15 + 0.85 * t)) }
+        last = here
+    }
+}
+
+priv fn Bar.menu_active(b: Bar, menu: prefs.Menu) -> bool {
+    // Body is the default, not a style.
+    if menu == .Heading { return b.format.heading is .Some(_) }
+    for c in menu.commands() {
+        if c.active(b.format) { return true }
+    }
+    false
+}
+
+/// A pill menu, filling its panel.
+pub fn paint_menu(mut p: Paper, skin: Skin, menu: prefs.Menu, format: prefs.FormatState, hover: Option<Target>) needs { Ink } {
+    let (w, _) = menu.size()
+    let y = prefs.MENU_PADDING
+    let commands = menu.commands()
+    for i in 0..commands.len() {
+        let c = commands[i]
+        let at = ui.Rect.new(prefs.MENU_PADDING, y, w - 2.0 * prefs.MENU_PADDING, prefs.MENU_ROW_HEIGHT)
+        let target = Target.MenuRow { row: i }
+        if hover == .Some(target) { p.fill(at, skin.hover, 6.0) }
+        p.icon(c.icon, at.x + 8.0, at.y + 7.0, 14.0, skin.format_icon)
+        p.text(ui.Rect.new(at.x + 30.0, at.y, at.w - 38.0, at.h), c.label, 13.0, if c.active(format) { skin.accent } else { skin.text })
+        p.text(ui.Rect.new(at.x + 30.0, at.y, at.w - 38.0, at.h), c.keys, 13.0, skin.text_dim, FACE_BODY, .Right)
+        p.hit(at, target)
+        y += prefs.MENU_ROW_HEIGHT
+    }
+}
+
+priv fn menu_name(menu: prefs.Menu) -> str {
+    match menu {
+        .Heading => "Heading"
+        .Style => "Text Style"
+        .List => "List"
+    }
+}
+
+/// What a button does, for the label shown after resting on it.
+pub fn tip_for(target: Target, shown: bool, folded: bool) -> Option<Tip> {
+    match target {
+        .Close => .Some(Tip { label: "Hide", keys: "Esc" })
+        .Fold => .Some(Tip { label: if folded { "Show Formatting" } else { "Collapse Formatting" } })
+        .OpenMenu { menu } => .Some(Tip { label: menu_name(menu) })
+        .Do { action } => match action {
+            .ToggleActions => .Some(Tip { label: "Actions", keys: "⌘K" })
+            .ToggleSwitcher => .Some(Tip { label: "Browse Notes", keys: "⌘P" })
+            .NewNote => .Some(Tip { label: "New Note", keys: "⌘N" })
+            .ToggleFormatBar => .Some(Tip { label: if shown { "Hide Formatting Bar" } else { "Show Formatting Bar" }, keys: "⇧⌘F" })
+            _ => {
+                for q in pieces() {
+                    if q is .Command { command } && command.action == action {
+                        return .Some(Tip { label: command.label.clone(), keys: command.keys.clone() })
+                    }
+                }
+                .None
+            }
+        }
+        _ => .None
+    }
+}
+
+/// The label itself, near the button at `at` and inside `w` by `h`.
+pub fn paint_tip(mut p: Paper, skin: Skin, tip: Tip, at: ui.Rect, w: f32, h: f32, seen: f32) needs { Ink } {
+    let lw = text_width(tip.label, TIP_TEXT, FACE_BODY)
+    let kw = if tip.keys == "" { 0.0 } else { text_width(tip.keys, TIP_TEXT, FACE_BODY) + 8.0 }
+    let bw = lw + kw + 16.0
+    let bh: f32 = 24.0
+    let x = std.f32.clamp(at.x + at.w / 2.0 - bw / 2.0, 6.0, std.f32.max(w - bw - 6.0, 6.0))
+    let below = at.y + at.h + 6.0
+    let y = (if below + bh > h - 4.0 { at.y - bh - 8.0 } else { below }) + (1.0 - seen) * 3.0
+    let box = ui.Rect.new(x, y, bw, bh)
+    p.plane()
+    p.shadow(box, 6.0, ui.Color.scale_alpha(skin.popover_shadow, seen), 10.0, 3.0)
+    // Never see-through: it has to be read over text.
+    let ground = skin.surface
+    p.frame(box, ui.Color.scale_alpha(ui.Color { r: ground.r, g: ground.g, b: ground.b, a: 1.0 }, seen), ui.Color.scale_alpha(skin.popover_border, seen), 6.0)
+    p.text(ui.Rect.new(x + 8.0, y, lw + 20.0, bh), tip.label, TIP_TEXT, ui.Color.scale_alpha(skin.text, seen))
+    if kw > 0.0 { p.text(ui.Rect.new(x + 8.0 + lw + 8.0, y, kw + 20.0, bh), tip.keys, TIP_TEXT, ui.Color.scale_alpha(skin.text_dim, seen)) }
+}

@@ -1,0 +1,80 @@
+//! Plays a script against the app with no screen: how the pictures in the
+//! README are made and how the app is tried out end to end.
+//!
+//! One command a line: `size 720 440`, `type text`, `key cmd-shift-p`,
+//! `move x y`, `down x y`, `up x y`, `click x y [times]`, `wheel dx dy`,
+//! `wait seconds`, `shot name`, `panel name` (a shot of the open panel).
+
+namespace margin
+
+pub enum Cue {
+    Size { w: f32, h: f32 }
+    Type { text: str }
+    Press { key: ui.KeyIn, mods: ui.Mods }
+    Move { x: f32, y: f32 }
+    Down { x: f32, y: f32, clicks: u32 }
+    Up { x: f32, y: f32 }
+    Wheel { dx: f32, dy: f32 }
+    Wait { s: f32 }
+    Shot { path: str, panel: bool }
+}
+
+pub fn read_cues(text: str) -> Vec<Cue> {
+    let out: Vec<Cue> = []
+    for line in text.split("\n") {
+        let words: Vec<str> = []
+        for w in line.trim().split(" ") {
+            if w != "" { words.push(w.clone()) }
+        }
+        if words.is_empty() || words[0].starts_with("#") { continue }
+        let rest = if line.len() > words[0].len() { line.trim()[words[0].len()..line.trim().len()].trim().replace("\\n", "\n") } else { "" }
+        match words[0] {
+            "size" => out.push(.Size { w: number(words, 1), h: number(words, 2) })
+            "type" => out.push(.Type { text: rest })
+            "key" => if parse_chord(rest) is .Some((key, mods)) { out.push(.Press { key, mods }) }
+            "move" => out.push(.Move { x: number(words, 1), y: number(words, 2) })
+            "down" => out.push(.Down { x: number(words, 1), y: number(words, 2), clicks: 1 })
+            "up" => out.push(.Up { x: number(words, 1), y: number(words, 2) })
+            "click" => {
+                let times = std.f32.max(number(words, 3), 1.0).to_u32()
+                let (x, y) = (number(words, 1), number(words, 2))
+                out.push(.Move { x, y })
+                for k in 0..times {
+                    out.push(.Down { x, y, clicks: k + 1 })
+                    out.push(.Up { x, y })
+                }
+            }
+            "wheel" => out.push(.Wheel { dx: number(words, 1), dy: number(words, 2) })
+            "wait" => out.push(.Wait { s: number(words, 1) })
+            "shot" => out.push(.Shot { path: rest, panel: false })
+            "panel" => out.push(.Shot { path: rest, panel: true })
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn number(words: [str], i: u64) -> f32 { if i < words.len { (std.num.parse_f64(words[i]) ?? 0.0).to_f32() } else { 0.0 } }
+
+/// The key `chord` names, as the keyboard would send it.
+pub fn parse_chord(chord: str) -> Option<(ui.KeyIn, ui.Mods)> {
+    let .Some(stroke) = prefs.Keystroke.parse(chord) else { return .None }
+    let m = stroke.mods
+    let mods = ui.Mods { cmd: m.command, shift: m.shift, opt: m.option, ctrl: m.control }
+    let key: ui.KeyIn = match stroke.key {
+        "escape" => .Escape
+        "enter" => .Enter
+        "backspace" => .Backspace
+        "delete" => .Delete
+        "tab" => .Tab
+        "space" => .Space
+        "left" => .Left
+        "right" => .Right
+        "up" => .Up
+        "down" => .Down
+        "home" => .Home
+        "end" => .End
+        other => if other.len() == 1 { .Char { ch: other.byte(0).to_u32() } } else { return .None }
+    }
+    .Some((key, mods))
+}

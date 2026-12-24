@@ -1,0 +1,21 @@
+//! The settings panel.
+
+namespace margin
+
+pub struct Setup {
+    pub scroll: f32 = 0.0
+}
+
+pub fn App.setup_key(mut a: App, key: ui.KeyIn, _mods: ui.Mods) { if key is .Escape { a.close_panel() } }
+
+pub fn App.setup_typed(mut _a: App, _text: str) {}
+
+pub fn App.setup_drag(mut _a: App, _x: f32, _y: f32) {}
+
+pub fn App.setup_down(mut _a: App, _x: f32, _y: f32, _target: Option<Target>) {}
+
+pub fn App.setup_up(mut _a: App) {}
+
+pub fn App.setup_wheel(mut _a: App, _dy: f32) {}
+
+pub fn App.paint_setup(_a: App, mut _p: Paper, _skin: Skin) {}

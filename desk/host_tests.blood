@@ -1,0 +1,13 @@
+namespace desk
+
+test "events carry their kind and what they say" {
+    assert parse_event([1, 5]) == .Some(.Menu { item: MENU_SETTINGS })
+    assert parse_event([2]) == .Some(.System)
+    assert parse_event([3, 47, 97]) == .Some(.Chosen { folder: false, path: "/a" })
+    assert parse_event([4]) == .Some(.Chosen { folder: true, path: "" })
+    assert parse_event([5, 47, 98]) == .Some(.Dropped { path: "/b" })
+    assert parse_event([6, 123, 125]) == .Some(.Fetched { body: "{}" })
+    assert parse_event([]) is .None
+    assert parse_event([1]) is .None
+    assert parse_event([99]) is .None
+}

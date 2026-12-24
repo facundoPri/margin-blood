@@ -1,45 +1,136 @@
+//! The windows and the loop: hands what happens to [[App]], then does what it
+//! asks for.
+
 namespace margin
 
 @derive(Copy)
-struct Msg {}
-
-pub fn main() needs { std.os.Libc } {
-    provide { std.sys.Host, ui.WindowHost } { demo() }
+struct Clockwork {
+    last: u64 = 0
+    /// When the next frame or timer is due.
+    due: u64 = 0
 }
 
-fn demo() needs { ui.WindowHost, std.sys.Stdio } {
-    let r = ui.app.Runner.open_headless<u32, Msg>()
-    defer r.close()
-    let paper = Paper {}
-    let n: u64 = 0
-    while r.next(
-        mut paper,
-        { p, mut sh =>
-            sh.window_with(1, "demo", ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size.new(480.0, 300.0) } })
-            sh.frame()
-        },
-        { _id, p, mut v => p.show(mut v, 12.0) },
-        { mut p, move _m, mut _c => },
-    ) {
-        let ink = ui.Color.srgb(230, 230, 230, 1.0)
-        paper.begin(480.0, 300.0)
-        paper.fill(ui.Rect.new(0.0, 0.0, 480.0, 300.0), ui.Color.srgb(26, 26, 28, 1.0), 12.0)
-        paper.text(ui.Rect.new(20.0, 10.0, 300.0, 24.0), "Hello, margin blood ÁÉ $n", 15.0, ink)
-        paper.text(ui.Rect.new(20.0, 34.0, 440.0, 24.0), "right 1,234.50", 15.0, ink, FACE_DIGITS, .Right)
-        for i in 0..prefs.ICONS.len {
-            paper.icon(prefs.ICONS[i], 20.0 + (i % 14).to_f32() * 32.0, 70.0 + (i / 14).to_f32() * 32.0, 16.0, ink)
+enum Msg {
+    Input { win: Win, ev: ui.InputEvent }
+    /// Focuses the window's paper.
+    Paper
+    Closed { win: Win }
+    Tick
+}
+
+/// The app with what the loop keeps next to it.
+struct Stage {
+    app: App
+    clock: Clockwork = Clockwork {}
+    inbox: Vec<Msg> = []
+    /// The window waiting for the keyboard, and turns until it can take it.
+    focus: Option<(Win, u32)> = .None
+    cues: Vec<Cue> = []
+    cue: u64 = 0
+    rest: f32 = 0.0
+    /// Playing a script, with no screen.
+    staged: bool = false
+    placed: Option<Win> = .None
+    quit: bool = false
+    pixels: Vec<u8> = []
+    hotkey: str = ""
+}
+
+pub fn main() needs { std.os.Libc } {
+    provide { std.sys.Host, notes.FileTimes.Live, ui.WindowHost, ui.MacUnsafeHost, gore.Host, desk.Host } {
+        let args = std.os.args()
+        let script: Option<str> = .None
+        for i in 0..args.len() {
+            if args[i] == "--stage" && i + 1 < args.len() { script = .Some(args[i + 1].clone()) }
         }
-        paper.plane()
-        paper.shadow(ui.Rect.new(300.0, 210.0, 120.0, 50.0), 10.0, ui.Color.srgb(0, 0, 0, 1.0), 16.0, 4.0)
-        paper.frame(ui.Rect.new(300.0, 210.0, 120.0, 50.0), ui.Color.srgb(80, 12, 15, 1.0), ui.Color.srgb(200, 50, 50, 1.0), 10.0)
-        paper.plane(.Some(ui.Rect.new(20.0, 210.0, 100.0, 30.0)))
-        paper.text(ui.Rect.new(20.0, 220.0, 440.0, 24.0), "clipped text here runs long", 15.0, ink, FACE_BOLD)
-        n += 1
-        std.sys.Stdio.eprintln("turn $n handle ${r.window_handle(1)}")
-        if n == 20 {
-            std.sys.Stdio.eprintln("shot ${ui.WindowHost.screenshot(r.window_handle(1), std.bytes.of_str("/tmp/claude-0/s/931083741445/scratchpad/demo.png"))}")
+        match try start(script) {
+            .Ok(_) => {}
+            .Err(_) => std.sys.Stdio.eprintln("margin: cannot open the notes folder")
         }
-        if n > 24 { r.request_quit() }
-        r.invalidate(1)
     }
+}
+
+fn start(script: Option<str>) needs {
+    ui.WindowHost, ui.MacUnsafeHost, gore.Host, desk.Host, notes.FileTimes,
+    std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio,
+} fails { std.sys.IoError } {
+    let problems: Vec<str> = []
+    let settings_file = prefs.settings_file()
+    let settings = prefs.Settings.load(settings_file, mut problems)
+    let state_file = prefs.state_file()
+    let state = prefs.UiState.load(state_file, mut problems)
+    for p in problems { std.sys.Stdio.eprintln("margin: $p") }
+    let store = notes.Store.open(settings.notes_folder())?
+    let stage = Stage { app: App.new(store, settings, settings_file, state, state_file)? }
+    stage.focus = .Some((.Note, 2))
+    if prefs.load_cached_rates(prefs.rates_file()) is .Some(rates) { stage.app.use_rates(rates) }
+    if script is .Some(path) {
+        stage.staged = true
+        stage.cues = read_cues(std.sys.Fs.read_text(path) ?? "")
+    }
+    let r = if stage.staged { ui.app.Runner.open_headless<Win, Msg>() } else { ui.app.Runner.open<Win, Msg>() }
+    defer r.close()
+    set_faces(mut r)
+    let wake = if stage.staged { - 1 } else { desk.Host.start() }
+    stage.look()
+    while r.next(
+        mut stage,
+        { s, mut sh => declare(s, wake, mut sh) },
+        { win, s, mut v => draw(win, s, mut v) },
+        { mut s, move m, mut cmds =>
+            if m is .Paper { cmds.focus(ui.key("paper")) } else { s.inbox.push(m) }
+        },
+    ) {
+        stage.turn(mut r)
+        if stage.quit { r.request_quit() }
+    }
+    stage.app.save_all()
+    stage.app.pane.release()
+}
+
+/// The faces `ink.blood` numbers, from what the system has.
+fn set_faces(mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    if std.os.linux() {
+        r.font(FACE_BODY, "Inter", 0)
+        r.font(FACE_MEDIUM, "Inter", 1)
+        r.font(FACE_SEMIBOLD, "Inter", 2)
+        r.font(FACE_BOLD, "Inter", 3)
+        r.font(FACE_DIGITS, "Inter", 0)
+        r.font(FACE_ITALIC, "Inter:italic", 0)
+        r.font(FACE_BOLD_ITALIC, "Inter:italic", 3)
+    } else {
+        r.font(FACE_DIGITS, "/System/Library/Fonts/SFNS.ttf", 0)
+        r.font(FACE_ITALIC, "/System/Library/Fonts/SFNSItalic.ttf", 0)
+        r.font(FACE_BOLD_ITALIC, "/System/Library/Fonts/SFNSItalic.ttf", 3)
+    }
+}
+
+fn declare(s: Stage, wake: i32, mut sh: ui.app.Shell<Win, Msg>) {
+    let a: view App = s.app
+    let origin: Option<ui.app.Point> = if a.state.frame is .Some(f) && !s.staged { .Some(ui.app.Point.new(f.x, f.y)) } else { .None }
+    sh.window_with(.Note, "Margin Blood", ui.app.WindowSpec {
+        theme: if a.skin.dark { .Dark } else { .Light }
+        kind: .FloatingPanel {
+            size: ui.app.Size.new(a.w, a.h)
+            origin
+            min: .Some(ui.app.Size.new(prefs.MIN_WINDOW_SIZE.0, prefs.MIN_WINDOW_SIZE.1))
+            visible: a.visible
+        }
+    })
+    sh.on_close(.Closed { win: .Note })
+    if a.panel is .Some(win) && a.visible {
+        let (w, h) = a.panel_size()
+        sh.window_with(win, "Margin Blood Panel", ui.app.WindowSpec {
+            theme: if a.skin.dark { .Dark } else { .Light }
+            kind: .FloatingPanel { size: ui.app.Size.new(w, h), visible: s.staged || s.placed == .Some(win) }
+        })
+        sh.on_close(.Closed { win })
+    }
+    sh.at("tick", s.clock.due, .Tick)
+    if wake >= 0 { sh.fd(wake, .Tick) }
+}
+
+fn draw(win: Win, s: Stage, mut v: ui.View<Msg>) {
+    if win == .Note { s.app.paper.show(mut v, NOTE_RADIUS) } else { s.app.sheet.show(mut v, s.app.panel_radius()) }
+    v.on_input({ move e => ui.Reply.Send(Msg.Input { win, ev: e }) })
 }

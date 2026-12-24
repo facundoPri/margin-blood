@@ -38,6 +38,8 @@ priv struct Picture {
 struct Plane {
     /// Marks are cut to this box, and drawn relative to the window all the same.
     clip: Option<ui.Rect> = .None
+    /// How far right everything on it is moved.
+    shift: f32 = 0.0
     rects: Vec<ui.PaintRect> = []
     texts: Vec<TextMark> = []
     strokes: Vec<Stroke> = []
@@ -58,6 +60,8 @@ pub struct Paper {
     /// The first `used` planes hold marks; the rest wait to be filled again.
     used: u64 = 1
     letters: str = ""
+    /// Moves the planes started from now on, and their targets.
+    pub shift: f32 = 0.0
     hits: Vec<Hit> = []
 }
 
@@ -66,6 +70,8 @@ pub fn Paper.begin(mut p: Paper, w: f32, h: f32) {
     p.w = w
     p.h = h
     for i in 0..p.used { p.planes[i].reset(.None) }
+    p.planes[0].shift = 0.0
+    p.shift = 0.0
     p.used = 1
     p.letters = ""
     p.hits.clear()
@@ -83,6 +89,7 @@ priv fn Plane.reset(mut p: Plane, clip: Option<ui.Rect>) {
 pub fn Paper.plane(mut p: Paper, clip: Option<ui.Rect> = .None) {
     if p.used == p.planes.len() { p.planes.push(Plane {}) }
     p.planes[p.used].reset(clip)
+    p.planes[p.used].shift = p.shift
     p.used += 1
 }
 
@@ -119,7 +126,10 @@ pub fn Paper.text(
     let from = p.letters.len()
     p.letters.push(text)
     let to = p.letters.len()
-    p.planes[p.used - 1].texts.push(TextMark { from, to, at, size, face, color, align })
+    // `ui` wraps text in a box over 2.2 lines tall: keep the box to two, around the same middle.
+    let h = std.f32.min(at.h, size * 2.0)
+    let box = ui.Rect.new(at.x, at.y + (at.h - h) / 2.0, at.w, h)
+    p.planes[p.used - 1].texts.push(TextMark { from, to, at: box, size, face, color, align })
 }
 
 pub fn Paper.stroke(mut p: Paper, a: (f32, f32), b: (f32, f32), width: f32, ink: ui.Color) {
@@ -168,7 +178,7 @@ pub fn Paper.hit(mut p: Paper, at: ui.Rect, target: Target) {
         .Some(clip) => overlap(at, clip),
         .None => at,
     }
-    if seen.w > 0.0 && seen.h > 0.0 { p.hits.push(Hit { at: seen, target }) }
+    if seen.w > 0.0 && seen.h > 0.0 { p.hits.push(Hit { at: ui.Rect.new(seen.x + p.shift, seen.y, seen.w, seen.h), target }) }
 }
 
 /// What lies under (`x`, `y`).
@@ -214,12 +224,12 @@ pub fn Paper.show<Msg: std.Clone>(p: Paper, mut v: ui.View<Msg>, corner: f32) {
 
 priv fn Paper.show_plane<Msg>(p: Paper, mut v: ui.View<Msg>, i: u64) {
     let .Some(clip) = p.planes[i].clip else {
-        v.stack_at("plane", i, ui.Box.fill(), { mut v => p.marks(mut v, i, 0.0, 0.0) })
+        v.stack_at("plane", i, ui.Box.fill(), { mut v => p.marks(mut v, i, - p.planes[i].shift, 0.0) })
         return
     }
     if clip.w <= 0.0 || clip.h <= 0.0 { return }
     let cut = v.style(ui.Style { clip_children: true })
-    let inset = ui.Insets { left: clip.x, top: clip.y, right: 0.0, bottom: 0.0 }
+    let inset = ui.Insets { left: clip.x + p.planes[i].shift, top: clip.y, right: 0.0, bottom: 0.0 }
     v.col_at("cut", i, ui.Box { w: .Fill, h: .Fill, pad: inset }, { mut v =>
         let window = ui.Box { style: cut, w: .Fixed { pt: clip.w }, h: .Fixed { pt: clip.h } }
         v.stack("window", window, { mut v => p.marks(mut v, i, clip.x, clip.y) })

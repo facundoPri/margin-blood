@@ -1,0 +1,621 @@
+//! Commands, keys and the pointer: what each does to the app.
+
+namespace margin
+
+/// The edge of the window that resizes it, in points.
+priv const EDGE: f32 = 5.0
+priv const GESTURE_GAP_S: f32 = 0.14
+
+/// Runs a command, from a key, a button, the ⌘K panel or the menu bar.
+pub fn App.run(mut a: App, action: prefs.Action) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    let panel = action == .ToggleActions || action == .ToggleSwitcher || action == .OpenSettings || action == .Hide
+    if a.panel is .Some(_) && !panel { a.close_panel() }
+    match action {
+        .NewNote => a.new_note()
+        .DuplicateNote => a.duplicate_note()
+        .TogglePin => a.toggle_pin(a.current.clone())
+        .ToggleActions => a.toggle_panel(.Actions)
+        .ToggleSwitcher => a.toggle_panel(.Browser)
+        .ToggleFormatBar => {
+            a.settings.show_format_bar = !a.settings.show_format_bar
+            a.persist(.ShowFormatBar)
+        }
+        .ToggleAutoSize => a.size_event(.Toggle)
+        .PreviousNote => a.go(.Previous)
+        .NextNote => a.go(.Next)
+        .DeleteNote => a.delete_note(a.current.clone())
+        .ZoomIn => a.set_zoom(a.settings.font_size + 1.0)
+        .ZoomOut => a.set_zoom(a.settings.font_size - 1.0)
+        .ZoomReset => a.set_zoom(prefs.BODY_FONT_SIZE)
+        .OpenSettings => a.toggle_panel(.Settings)
+        .OpenSettingsFile => {
+            let made: Option<()> = try prefs.ensure_settings_file(a.settings_file)
+            if made is .Some(_) { a.asks.push(.OpenFile { path: a.settings_file.clone() }) }
+        }
+        .Hide => if a.panel is .Some(_) { a.close_panel() } else { a.hide() }
+        .Quit => {
+            a.save_all()
+            a.save_state()
+            a.asks.push(.Quit)
+        }
+        .ToggleBlood => {
+            let blood = a.settings.blood.clone()
+            blood.enabled = !blood.enabled
+            a.set_blood(blood)
+        }
+        .Splatter => a.splatter()
+        .WipeClean => a.pane.start_wipe()
+        .InsertImage => a.asks.push(.ChooseImage)
+        _ => {
+            let i = a.here()
+            let _ = a.open[i].editor.run(action)
+            a.gather_out()
+        }
+    }
+}
+
+/// Shows the note with whatever changed on disk meanwhile.
+pub fn App.show(mut a: App) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    a.reload()
+    a.visible = true
+    a.start_bleeding()
+    a.asks.push(.Focus { win: .Note })
+}
+
+pub fn App.hide(mut a: App) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    a.panel = .None
+    a.swipe = prefs.SwipeTracker {}
+    a.leaving = .None
+    a.bump = .None
+    a.inside = false
+    a.carry = .None
+    a.size_event(.Hidden)
+    a.save_all()
+    a.save_state()
+    a.visible = false
+}
+
+/// Takes what the current editor wants done.
+pub fn App.gather_out(mut a: App) {
+    let i = a.here()
+    let out = std.mem.replace(mut a.open[i].editor.out, Outbox {})
+    if out.copied is .Some(text) { a.asks.push(.Copy { text }) }
+    if out.edited { a.save_in = .Some(prefs.AUTOSAVE_MS.to_f32() / 1000.0) }
+    for fx in out.fx { a.spill(fx) }
+}
+
+// ---- size ------------------------------------------------------------------
+
+pub fn App.size_event(mut a: App, event: prefs.SizeEvent) needs { std.sys.Fs } {
+    let (next, action) = a.auto.step(event)
+    let turned = next.on != a.auto.on
+    a.auto = next
+    if turned {
+        a.settings.auto_size = next.on
+        a.persist(.AutoSize)
+    }
+    if action is .Resize { height } { a.asks.push(.Height { h: height }) }
+}
+
+/// After a layout: whether the note grew or shrank, and why.
+pub fn App.measure(mut a: App, screen: Option<f32>) needs { std.sys.Fs } {
+    let e: view Editor = a.open[a.here()].editor
+    let fit = prefs.clamp_height(prefs.auto_height(e.doc.resting + 2.0 * prefs.EDITOR_PADDING_Y), screen)
+    let version = e.buf.version()
+    let event: prefs.SizeEvent = match a.measured {
+        .Some((note, seen)) => if note != a.current { .Opened { fit } } else if seen != version { .Edited { fit } } else { .Reflowed { fit } }
+        .None => .Opened { fit }
+    }
+    a.measured = .Some((a.current.clone(), version))
+    a.size_event(event)
+}
+
+// ---- keys ------------------------------------------------------------------
+
+/// Whether `chord` is `key` with `mods`. A key may be named by what Shift makes of it.
+pub fn chord_is(chord: str, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let .Some(stroke) = prefs.Keystroke.parse(chord) else { return false }
+    let want = stroke.mods
+    let shifted = false
+    let same = match key {
+        .Char { ch } => {
+            let named = stroke.key
+            if named.len() == 1 && named.byte(0).to_u32() == ch {
+                shifted = !(named.byte(0) >= 97 && named.byte(0) <= 122) && !want.shift
+                true
+            } else if named.len() == 1 && mods.shift {
+                // `?` is Shift and `/` on the keyboard these are named for.
+                shifted = true
+                base_of(named.byte(0)) == ch
+            } else {
+                false
+            }
+        }
+        .Escape => stroke.key == "escape"
+        .Enter => stroke.key == "enter"
+        .Backspace => stroke.key == "backspace"
+        .Tab => stroke.key == "tab"
+        .Space => stroke.key == "space"
+        _ => false
+    }
+    same && want.command == mods.cmd && want.control == mods.ctrl && want.option == mods.opt && (want.shift == mods.shift || shifted)
+}
+
+priv fn base_of(c: u8) -> u32 {
+    // `?`; the others are bound under both their names.
+    if c == 63 { 47 } else { 0 }
+}
+
+priv fn App.bound(a: App, key: ui.KeyIn, mods: ui.Mods) -> Option<prefs.Action> {
+    for i in 0..prefs.WINDOW_KEYS.len {
+        if chord_is(prefs.WINDOW_KEYS[i].chord, key, mods) { return .Some(prefs.WINDOW_KEYS[i].action) }
+    }
+    if a.panel is .Some(_) { return .None }
+    for i in 0..prefs.EDITOR_KEYS.len {
+        if chord_is(prefs.EDITOR_KEYS[i].chord, key, mods) { return .Some(prefs.EDITOR_KEYS[i].action) }
+    }
+    .None
+}
+
+/// A key in the note's window.
+pub fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    if key is .Hotkey { .. } { return }
+    a.rested = - 1.0
+    let i = a.here()
+    if key is .Escape && !mods.cmd {
+        // Esc first drops what is being composed or dragged.
+        if a.open[i].editor.buf.marked_range() is .Some(_) {
+            a.open[i].editor.compose("", 0)
+            return
+        }
+    }
+    if chord_is("ctrl-cmd-space", key, mods) {
+        a.asks.push(.Emoji)
+        return
+    }
+    if chord_is("cmd-v", key, mods) || chord_is("cmd-shift-v", key, mods) {
+        a.asks.push(.Paste)
+        return
+    }
+    if a.bound(key, mods) is .Some(action) {
+        a.run(action)
+        return
+    }
+    let _ = a.open[i].editor.key(key, mods)
+    a.gather_out()
+}
+
+/// A key in a panel.
+pub fn App.sheet_key(mut a: App, win: Win, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    a.blink = 0.0
+    match win {
+        .Note => a.key(key, mods)
+        .Menu => if key is .Escape { a.close_panel() }
+        .Settings => a.setup_key(key, mods)
+        _ => a.picker_key(win, key, mods)
+    }
+}
+
+priv fn App.picker_key(mut a: App, win: Win, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    if key is .Escape {
+        if a.picker.field.mark is .Some(_) {
+            a.picker.field.compose("", 0)
+        } else if win == .Actions && a.list.back() {
+            a.picker.field.clear()
+            a.fill_actions()
+        } else {
+            a.close_panel()
+        }
+        return
+    }
+    if key is .Up || chord_is("ctrl-p", key, mods) {
+        a.picker.step(false)
+        return
+    }
+    if key is .Down || chord_is("ctrl-n", key, mods) {
+        a.picker.step(true)
+        return
+    }
+    if key is .Enter {
+        if a.picker.selected() is .Some(row) { a.choose(win, row) }
+        return
+    }
+    if win == .Browser && a.picker.selected() is .Some(row) {
+        if chord_is("cmd-backspace", key, mods) && a.picker.field.text == "" || chord_is("cmd-shift-backspace", key, mods) {
+            a.delete_note(a.items[row].id.clone())
+            return
+        }
+        if chord_is("cmd-shift-p", key, mods) {
+            a.toggle_pin(a.items[row].id.clone())
+            return
+        }
+    }
+    let up = key is .Left || key is .Backspace
+    if up && win == .Actions && a.picker.field.text == "" && a.list.back() {
+        a.fill_actions()
+        return
+    }
+    if chord_is("cmd-v", key, mods) {
+        a.asks.push(.Paste)
+        return
+    }
+    match a.picker.field.key(key, mods) {
+        .Edited => a.query_changed(win)
+        .Moved => {}
+        .Pass => if a.bound(key, mods) is .Some(action) { a.run(action) }
+    }
+}
+
+priv fn App.query_changed(mut a: App, win: Win) { if win == .Actions { a.fill_actions() } else { a.fill_browser(false) } }
+
+/// A row was clicked or confirmed.
+pub fn App.choose(mut a: App, win: Win, row: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    if !a.picker.can(row) { return }
+    if win == .Browser {
+        let id = a.items[row].id.clone()
+        a.close_panel()
+        if id == a.current { return }
+        let way: prefs.SwipeDirection = if (a.note_at(id) ?? 0) > (a.note_at(a.current) ?? 0) { .Next } else { .Previous }
+        a.show_note(id, .Some(way))
+        return
+    }
+    if a.list.open(row) {
+        a.picker.field.clear()
+        a.fill_actions()
+        return
+    }
+    if a.list.confirm(row) is .Some(action) {
+        a.close_panel()
+        a.run(action)
+    }
+}
+
+/// Text typed or committed by an input method.
+pub fn App.typed(mut a: App, win: Win, text: str) {
+    a.blink = 0.0
+    match win {
+        .Note => {
+            let i = a.here()
+            a.rested = - 1.0
+            a.open[i].editor.commit(text)
+            a.gather_out()
+        }
+        .Actions => {
+            a.picker.field.insert(text)
+            a.query_changed(win)
+        }
+        .Browser => {
+            a.picker.field.insert(text)
+            a.query_changed(win)
+        }
+        .Settings => a.setup_typed(text)
+        .Menu => {}
+    }
+}
+
+pub fn App.composing(mut a: App, win: Win, text: str, caret: u64) {
+    a.blink = 0.0
+    match win {
+        .Note => {
+            let i = a.here()
+            a.open[i].editor.compose(text, caret)
+        }
+        .Actions => {
+            a.picker.field.compose(text, caret)
+            a.query_changed(win)
+        }
+        .Browser => {
+            a.picker.field.compose(text, caret)
+            a.query_changed(win)
+        }
+        _ => {}
+    }
+}
+
+/// Text from the clipboard, into whatever has the keyboard.
+pub fn App.pasted(mut a: App, text: str) {
+    match a.panel {
+        .Some(win) => a.typed(win, text)
+        .None => {
+            let i = a.here()
+            a.open[i].editor.paste(text)
+            a.gather_out()
+        }
+    }
+}
+
+/// A picture saved with the note, shown at the caret.
+pub fn App.place_image(mut a: App, relative: str) {
+    let i = a.here()
+    a.open[i].editor.insert_image(relative)
+    a.gather_out()
+}
+
+// ---- the pointer on the note --------------------------------------------------
+
+/// The edge of the window at a point: -1, 0 or 1 each way.
+pub fn App.edge_at(a: App, x: f32, y: f32) -> (i32, i32) {
+    let ex: i32 = if x < EDGE { - 1 } else if x > a.w - EDGE { 1 } else { 0 }
+    let ey: i32 = if y < EDGE { - 1 } else if y > a.h - EDGE { 1 } else { 0 }
+    // Corners are easier to catch than edges.
+    if ex != 0 && ey == 0 && y > a.h - 3.0 * EDGE { return (ex, 1) }
+    if ey != 0 && ex == 0 && x > a.w - 3.0 * EDGE { return (1, ey) }
+    (ex, ey)
+}
+
+pub fn App.down(mut a: App, x: f32, y: f32, clicks: u32, mods: ui.Mods) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    a.px = x
+    a.py = y
+    a.rested = - 1.0
+    let (ex, ey) = a.edge_at(x, y)
+    if ex != 0 || ey != 0 {
+        a.carry = .Edge { ex, ey, x, y }
+        return
+    }
+    let target = a.paper.target_at(x, y) ?? Target.Surface
+    // With a panel open, a press only closes it, except on a button that opens another.
+    if a.panel is .Some(open) {
+        match target {
+            .Do { action: .ToggleActions } => a.toggle_panel(.Actions)
+            .Do { action: .ToggleSwitcher } => a.toggle_panel(.Browser)
+            .OpenMenu { menu } => a.toggle_menu(menu, a.from_corner(target))
+            _ => a.close_panel()
+        }
+        let _ = open
+        return
+    }
+    let i = a.here()
+    match target {
+        .TitleBar => a.carry = .Window { x, y }
+        .Text => a.open[i].editor.press(x, y, clicks, mods.shift)
+        .Picture { .. } => a.open[i].editor.press(x, y, clicks, mods.shift)
+        .Checkbox { line } => a.open[i].editor.toggle_task(line)
+        .Result { line } => a.open[i].editor.copy_result(line)
+        .CopyCode { open } => a.open[i].editor.copy_code(open)
+        .Grip { line } => {
+            a.open[i].editor.grab_item(line, x, y)
+            a.size_event(.DragStarted)
+        }
+        .PictureCorner { line } => a.open[i].editor.grab_image(line)
+        // Panel buttons act on the press, like a menu.
+        .Do { action: .ToggleActions } => a.toggle_panel(.Actions)
+        .Do { action: .ToggleSwitcher } => a.toggle_panel(.Browser)
+        .OpenMenu { menu } => a.toggle_menu(menu, a.from_corner(target))
+        .Surface => {}
+        _ => a.carry = .Press { target }
+    }
+    a.gather_out()
+}
+
+/// Where a button is, from the note's bottom right corner.
+priv fn App.from_corner(a: App, target: Target) -> ui.Rect {
+    let at = a.paper.place_of(target) ?? ui.Rect.new(a.w, a.h, 0.0, 0.0)
+    ui.Rect.new(at.x - a.w, at.y - a.h, at.w, at.h)
+}
+
+pub fn App.moved(mut a: App, x: f32, y: f32) {
+    let (dx, dy) = (x - a.px, y - a.py)
+    a.px = x
+    a.py = y
+    a.inside = true
+    let i = a.here()
+    match a.carry {
+        .Window { x: gx, y: gy } => {
+            a.asks.push(.Move { dx: x - gx, dy: y - gy })
+            // The window moves under the pointer, which stays where it was in it.
+            a.px = gx
+            a.py = gy
+            if a.bloody() { a.pane.shake(x - gx) }
+            return
+        }
+        .Edge { ex, ey, x: gx, y: gy } => {
+            let ask: Ask = .Resize {
+                left: if ex < 0 { x - gx } else { 0.0 }
+                top: if ey < 0 { y - gy } else { 0.0 }
+                right: if ex > 0 { x - gx } else { 0.0 }
+                bottom: if ey > 0 { y - gy } else { 0.0 }
+            }
+            a.asks.push(ask)
+            // The far edges move with the pointer; the near ones bring the origin along.
+            a.carry = .Edge { ex, ey, x: if ex > 0 { x } else { gx }, y: if ey > 0 { y } else { gy } }
+            return
+        }
+        _ => {}
+    }
+    if !(a.open[i].editor.drag is .None) {
+        a.open[i].editor.drag_to(x, y)
+        return
+    }
+    if a.bloody() && a.pane.dirty() { a.pane.smear(x, y, dx, dy) }
+    a.hover_at(x, y)
+}
+
+/// Works out what the pointer is over.
+pub fn App.hover_at(mut a: App, x: f32, y: f32) {
+    let target = if a.panel is .Some(_) { Option<Target>.None } else { a.paper.target_at(x, y) }
+    if target != a.hover.target { a.rested = std.f32.min(a.rested, 0.0) }
+    a.hover.target = target
+    let i = a.here()
+    let e: view Editor = a.open[i].editor
+    let (_, oy) = e.origin()
+    let over = target is .Some(t) && !(t is .TitleBar) && !(t is .Surface)
+    let item: Option<u64> = .None
+    let code: Option<u64> = .None
+    if over && y - oy >= 0.0 && y - oy < e.doc.height && !e.doc.lines.is_empty() {
+        let line = e.doc.line_at(y - oy)
+        if e.infos[line].kind.is_list() && e.doc.lines[line].shaped.marker_hidden { item = .Some(line) }
+        for k in 0..e.doc.code.len() {
+            if within(e.code_box(k), x, y) { code = .Some(e.doc.code[k].lines.start) }
+        }
+    }
+    if item != a.hover.item {
+        a.hover.item = item
+        a.hover.grip = 0.0
+    }
+    a.hover.code = code
+}
+
+pub fn App.up(mut a: App, x: f32, y: f32) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    let carry = a.carry
+    a.carry = .None
+    let i = a.here()
+    a.open[i].editor.release()
+    a.gather_out()
+    if carry is .Press { target } && a.paper.target_at(x, y) == .Some(target) {
+        match target {
+            .Close => a.hide()
+            .Fold => a.toggle_fold()
+            .Do { action } => a.run(action)
+            _ => {}
+        }
+    }
+    a.hover_at(x, y)
+}
+
+pub fn App.toggle_fold(mut a: App) needs { std.sys.Fs } {
+    a.settings.format_bar_collapsed = !a.settings.format_bar_collapsed
+    a.fold.to = if a.settings.format_bar_collapsed { 0.0 } else { 1.0 }
+    if !a.moving() { a.fold.jump(a.fold.to) }
+    a.persist(.FormatBarCollapsed)
+}
+
+pub fn App.left(mut a: App) {
+    a.inside = false
+    a.hover = Hover {}
+}
+
+/// The wheel or the trackpad, in points the content moves by.
+pub fn App.wheel(mut a: App, dx: f32, dy: f32, precise: bool) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    if a.panel is .Some(_) { return }
+    let started = a.wheel_idle > GESTURE_GAP_S
+    a.wheel_idle = 0.0
+    if precise {
+        let owned = a.swipe.is_horizontal() || a.swipe.has_fired()
+        let fired = a.swipe.on_scroll(dx, dy, if started { .Started } else { .Moved })
+        if fired is .Some(way) { a.go(way) }
+        if owned && !started || a.swipe.is_horizontal() || a.swipe.has_fired() { return }
+    }
+    let i = a.here()
+    if a.open[i].editor.wheel(dy) { a.hover = Hover { target: a.hover.target } }
+}
+
+// ---- the pointer on a panel -----------------------------------------------------
+
+pub fn App.sheet_moved(mut a: App, win: Win, x: f32, y: f32) {
+    let target = a.sheet.target_at(x, y)
+    a.sheet_hover = target
+    if win == .Settings {
+        a.setup_drag(x, y)
+        return
+    }
+    if target is .Some(.PickerRow { row }) { let _ = a.picker.point_at(row) }
+}
+
+pub fn App.sheet_down(mut a: App, win: Win, x: f32, y: f32) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    a.blink = 0.0
+    let target = a.sheet.target_at(x, y)
+    a.sheet_hover = target
+    if win == .Settings {
+        a.setup_down(x, y, target)
+        return
+    }
+    if target is .Some(t) { a.carry = .Press { target: t } }
+}
+
+pub fn App.sheet_up(mut a: App, win: Win, x: f32, y: f32) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    let carry = a.carry
+    a.carry = .None
+    if win == .Settings {
+        a.setup_up()
+        return
+    }
+    let .Press { target } = carry else { return }
+    if a.sheet.target_at(x, y) != .Some(target) { return }
+    match target {
+        .PickerRow { row } => a.choose(win, row)
+        .PinRow { row } => a.toggle_pin(a.items[row].id.clone())
+        .DeleteRow { row } => a.delete_note(a.items[row].id.clone())
+        .MenuRow { row } => {
+            let action = a.menu.commands()[row].action
+            a.close_panel()
+            a.run(action)
+        }
+        _ => {}
+    }
+}
+
+pub fn App.sheet_wheel(mut a: App, win: Win, dy: f32) {
+    match win {
+        .Settings => a.setup_wheel(dy)
+        .Menu => {}
+        _ => a.picker.wheel(dy)
+    }
+}
+
+// ---- time ------------------------------------------------------------------------
+
+/// Moves everything by `dt` seconds.
+pub fn App.tick(mut a: App, dt: f32) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    let i = a.here()
+    a.open[i].editor.moving = a.moving()
+    a.open[i].editor.tick(dt)
+    let chrome = prefs.ChromeInputs {
+        pointer_inside: a.inside
+        popup_open: a.panel is .Some(_)
+        dragging: a.carry is .Window { .. } || a.carry is .Edge { .. }
+    }
+    a.chrome.to = if chrome.visible() { 1.0 } else { 0.0 }
+    if !a.moving() { a.chrome.jump(a.chrome.to) }
+    a.chrome.tick(dt)
+    a.fold.tick(dt)
+    a.picker.tick(dt, a.moving())
+    a.worn = std.f32.min(a.worn + dt / 0.28, 1.0)
+    a.rested += dt
+    a.wheel_idle += dt
+    if a.wheel_idle > GESTURE_GAP_S && (a.swipe.offset() != 0.0 || a.swipe.has_fired()) { a.swipe = prefs.SwipeTracker {} }
+    if a.hover.item is .Some(_) { a.hover.grip = std.f32.min(a.hover.grip + dt / 0.14, 1.0) }
+    a.opened += dt
+    a.blink += dt
+    if a.leaving is .Some(l) {
+        let ms = l.ms + dt * 1000.0
+        let done = ms >= prefs.SLIDE_MS.to_f32()
+        a.leaving = if done { .None } else { .Some(Leaving { ms, note: l.note.clone(), slide: l.slide }) }
+        if done { a.forget_deleted() }
+    }
+    if a.bump is .Some(b) {
+        let ms = b.ms + dt * 1000.0
+        a.bump = if ms >= prefs.BUMP_MS.to_f32() { .None } else { .Some(Bump { ms, sign: b.sign }) }
+    }
+    if a.save_in is .Some(left) {
+        a.save_in = .Some(left - dt)
+        if left - dt <= 0.0 { a.save_all() }
+    }
+    a.drip(dt)
+}
+
+/// Closes notes that are gone and no longer on screen.
+priv fn App.forget_deleted(mut a: App) {
+    let known: Set<str> = Set.new()
+    for m in a.notes { known.insert(m.id.value.clone()) }
+    known.insert(a.current.value.clone())
+    a.open.retain({ o => known.contains(o.id.value) })
+}
+
+/// Whether the next frame differs from this one.
+pub fn App.gliding(a: App) -> bool {
+    if a.open[a.here()].editor.gliding() || !a.chrome.resting() || !a.fold.resting() || a.picker.gliding() { return true }
+    if a.leaving is .Some(_) || a.bump is .Some(_) || a.worn < 1.0 { return true }
+    if a.swipe.offset() != 0.0 { return true }
+    if a.hover.item is .Some(_) && a.hover.grip < 1.0 { return true }
+    if a.panel is .Some(_) && a.opened < 0.3 { return true }
+    a.tip_moving()
+}
+
+/// Seconds until something happens by itself.
+pub fn App.next_change(a: App) -> f32 {
+    let next = a.open[a.here()].editor.next_change()
+    if a.save_in is .Some(s) { next = std.f32.min(next, std.f32.max(s, 0.0)) }
+    if a.bloody() && a.bleed > 0.0 { next = std.f32.min(next, std.f32.max(a.next_drip, 0.0)) }
+    if a.hover.target is .Some(_) && a.rested < TIP_DELAY { next = std.f32.min(next, TIP_DELAY - a.rested) }
+    std.f32.max(next, 0.004)
+}

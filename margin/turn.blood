@@ -1,0 +1,354 @@
+//! One turn of the loop.
+
+namespace margin
+
+/// A frame at 120 Hz.
+priv const FRAME_NS: u64 = 8_000_000
+
+/// Handles what came in, moves time on, and draws what is next.
+fn Stage.turn(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs {
+    ui.WindowHost, ui.MacUnsafeHost, gore.Host, desk.Host, notes.FileTimes,
+    std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio,
+} {
+    let now = if s.staged { s.clock.last + FRAME_NS * 2 } else { r.now_ns() }
+    let dt = if s.clock.last == 0 { 0.0 } else { since(s.clock.last, now) }
+    s.clock.last = now
+    s.measure_windows(r)
+    let inbox = std.mem.replace(mut s.inbox, [])
+    for m in move inbox {
+        match move m {
+            .Input { win, ev } => s.take(win, ev)
+            .Closed { win } => if win == .Note { s.app.hide() } else { s.app.close_panel() }
+            _ => {}
+        }
+    }
+    while desk.next_event() is .Some(ev) { s.heed(ev, mut r) }
+    s.play(dt, mut r)
+    s.app.tick(dt)
+    s.serve(mut r)
+    let host = r.window_handle(.Note)
+    if host != 0 {
+        s.load_photos(mut r)
+        provide { Ink.Window(host) } {
+            s.app.settle()
+            s.app.measure(.None)
+            s.app.paint()
+            if s.app.panel is .Some(_) { s.app.paint_panel() }
+        }
+        s.bleed(dt, mut r)
+        s.place_caret(r)
+    }
+    s.place_panel(mut r)
+    s.give_focus(mut r)
+    r.invalidate_all()
+    for line in s.app.log { std.sys.Stdio.eprintln("margin: $line") }
+    s.app.log.clear()
+    let busy = s.staged || s.app.gliding() || (s.app.visible && s.app.bloody() && s.app.pane.awake()) || s.focus is .Some(_)
+    s.clock.due = now + (if busy { FRAME_NS } else if s.app.visible { (s.app.next_change().to_f64() * 1e9).to_u64() } else { 60_000_000_000 })
+}
+
+fn Stage.look(mut s: Stage) needs { desk.Host } {
+    let seen = desk.look()
+    s.app.system = prefs.System {
+        dark: seen.dark
+        accent: if seen.accent is .Some((r, g, b)) { .Some(prefs.Hsl.from_hsla(prefs.Rgba { r, g, b, a: 1.0 }.to_hsla())) } else { .None }
+        reduce_transparency: seen.reduce_transparency
+    }
+    s.app.still = seen.reduce_motion
+    s.app.dress()
+}
+
+/// Reads the note window's size, scale and focus.
+priv fn Stage.measure_windows(mut s: Stage, r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    if r.window(.Note) is .Some(info) && info.w > 0.0 {
+        s.app.w = info.w
+        s.app.h = info.h
+        s.app.scale = info.scale
+        s.app.focused = s.staged || info.focused
+    }
+}
+
+/// An event of a window, to the part of the app it is for.
+priv fn Stage.take(mut s: Stage, win: Win, ev: ui.InputEvent) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    let note = win == .Note
+    if !note && s.app.panel != .Some(win) { return }
+    let (x, y, mods) = (ev.x, ev.y, ev.mods)
+    match ev.kind {
+        .Down { button, clicks } => if button == .Left {
+            if note { s.app.down(x, y, clicks, mods) } else { s.app.sheet_down(win, x, y) }
+        }
+        .Move => if note { s.app.moved(x, y) } else { s.app.sheet_moved(win, x, y) }
+        .Up { .. } => if note { s.app.up(x, y) } else { s.app.sheet_up(win, x, y) }
+        .Cancel => s.app.carry = .None
+        .Leave => if note { s.app.left() } else { s.app.sheet_hover = .None }
+        .Wheel { dx, dy, precise } => {
+            // Lines, for a wheel with notches.
+            let step: f32 = if precise { 1.0 } else { 1.0 }
+            if note { s.app.wheel(- dx * step, - dy * step, precise) } else { s.app.sheet_wheel(win, - dy * step) }
+        }
+        .Key { key, .. } => if note { s.app.key(key, mods) } else { s.app.sheet_key(win, key, mods) }
+        .Text { text } => s.app.typed(win, text)
+        .Composing { text, caret } => s.app.composing(win, text, caret)
+        _ => {}
+    }
+}
+
+/// Something from the menu bar, a dialog or the system.
+priv fn Stage.heed(mut s: Stage, ev: desk.Event, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, desk.Host, notes.FileTimes, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let _ = r
+    match ev {
+        .System => s.look()
+        .Reopen => s.app.show()
+        .Menu { item } => {
+            if item == desk.MENU_QUIT {
+                s.app.run(.Quit)
+                return
+            }
+            if item == desk.MENU_SHOW && s.app.visible {
+                s.app.hide()
+                return
+            }
+            if !s.app.visible { s.app.show() }
+            if item == desk.MENU_NEW { s.app.run(.NewNote) }
+            if item == desk.MENU_BROWSE { s.app.run(.ToggleSwitcher) }
+            if item == desk.MENU_BLOOD { s.app.run(.ToggleBlood) }
+            if item == desk.MENU_SETTINGS { s.app.run(.OpenSettings) }
+        }
+        .Chosen { folder, path } => if path != "" {
+            if folder { s.app.folder_chosen(path) } else { s.import(path) }
+        }
+        .Dropped { path } => s.import(path)
+        .Fetched { body } => {
+            let got: Option<prefs.Rates> = try prefs.cache_response(prefs.rates_file(), body)
+            if got is .Some(rates) { s.app.use_rates(rates) }
+        }
+    }
+}
+
+/// Copies the picture at `path` next to the note and shows it.
+priv fn Stage.import(mut s: Stage, path: str) needs { desk.Host, std.sys.Fs, std.sys.Clock } {
+    if !prefs.is_image_path(path) { return }
+    let from = path.clone()
+    if path.ends_with(".tiff") || path.ends_with(".tif") {
+        from = "${s.app.store.dir}/.incoming.png"
+        if desk.Host.to_png(std.bytes.of_str(path), std.bytes.of_str(from)) == 0 { return }
+    }
+    let made = try s.app.store.import_image(s.app.current, from)
+    if from != path { std.sys.Fs.remove(from) ?? () }
+    match made {
+        .Ok(relative) => s.app.place_image(relative)
+        .Err(_) => s.app.say("cannot copy $path")
+    }
+}
+
+/// Does what the app asked for.
+priv fn Stage.serve(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, desk.Host, notes.FileTimes, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let host = r.window_handle(.Note)
+    let asks = std.mem.replace(mut s.app.asks, [])
+    for ask in move asks {
+        match move ask {
+            .Copy { text } => {
+                let _ = ui.WindowHost.clipboard_write(host, std.bytes.of_str(text))
+            }
+            .Paste => s.paste(mut r)
+            .Focus { win } => s.focus = .Some((win, 2))
+            .Height { h } => s.resize(host, s.app.w, h, false)
+            .Move { dx, dy } => {
+                let (x, y) = origin_of(host)
+                let _ = ui.WindowHost.set_panel_origin(host, x + dx, y - dy)
+                s.app.state.frame = .Some(prefs.Frame { x: x + dx, y: y - dy, w: s.app.w, h: s.app.h })
+            }
+            .Resize { left, top, right, bottom } => {
+                let w = std.f32.max(s.app.w + right - left, prefs.MIN_WINDOW_SIZE.0)
+                let h = std.f32.max(s.app.h + bottom - top, prefs.MIN_WINDOW_SIZE.1)
+                let (x, y) = origin_of(host)
+                let up = y + s.app.h
+                let to_x = if left != 0.0 { x + s.app.w - w } else { x }
+                // The top edge moves only when it is the one held.
+                let to_top = if top != 0.0 { up + (h - s.app.h) } else { up }
+                if h != s.app.h || w != s.app.w {
+                    s.app.size_event(.UserResized { height_changed: h != s.app.h })
+                    s.resize(host, w, h, true)
+                    let _ = ui.WindowHost.set_panel_origin(host, to_x, to_top - h)
+                    s.app.state.frame = .Some(prefs.Frame { x: to_x, y: to_top - h, w, h })
+                }
+            }
+            .ChooseImage => {
+                let _ = desk.Host.choose(0)
+            }
+            .ChooseFolder => {
+                let _ = desk.Host.choose(1)
+            }
+            .OpenFile { path } => {
+                let _ = desk.Host.open_path(std.bytes.of_str(path))
+            }
+            .Emoji => {
+                let _ = desk.Host.emoji()
+            }
+            .Hotkey => {}
+            .Quit => s.quit = true
+        }
+    }
+}
+
+priv fn origin_of(host: u64) -> (f32, f32) needs { ui.WindowHost } {
+    let xy: [f32; 2] = [0.0; 2]
+    if ui.WindowHost.panel_origin(host, mut xy) == 0 { return (0.0, 0.0) }
+    (xy[0], xy[1])
+}
+
+/// Resizes the note, keeping its top left corner.
+priv fn Stage.resize(mut s: Stage, host: u64, w: f32, h: f32, _by_hand: bool) needs { ui.WindowHost } {
+    let (x, y) = origin_of(host)
+    let top = y + s.app.h
+    ui.WindowHost.set_logical_size(host, w.to_u32(), h.to_u32())
+    let _ = ui.WindowHost.set_panel_origin(host, x, top - h)
+    s.app.w = w
+    s.app.h = h
+    if s.app.state.frame is .Some(f) { s.app.state.frame = .Some(prefs.Frame { x: f.x, y: top - h, w, h }) }
+}
+
+priv fn Stage.paste(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, desk.Host, std.sys.Fs, std.sys.Clock } {
+    let text: Option<str> = .None
+    let _ = r.with_window(.Note, { mut sh => text = sh.clipboard_read() })
+    if text is .Some(t) && t != "" {
+        s.app.pasted(t)
+        return
+    }
+    if s.app.panel is .Some(_) { return }
+    let incoming = "${s.app.store.dir}/.incoming.png"
+    if desk.Host.clipboard_image(std.bytes.of_str(incoming)) == 0 { return }
+    s.import(incoming)
+    std.sys.Fs.remove(incoming) ?? ()
+}
+
+/// Puts the open panel over the note, once it has a window.
+priv fn Stage.place_panel(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    let .Some(win) = s.app.panel else {
+        s.placed = .None
+        return
+    }
+    let host = r.window_handle(win)
+    if host == 0 { return }
+    let (w, h) = s.app.panel_size()
+    if r.window(win) is .Some(info) && (info.w != w || info.h != h) { ui.WindowHost.set_logical_size(host, w.to_u32(), h.to_u32()) }
+    let (nx, ny) = origin_of(r.window_handle(.Note))
+    let parent = prefs.Frame { x: nx, y: ny, w: s.app.w, h: s.app.h }
+    let where_: prefs.Placement = if win == .Menu {
+        let b = s.app.menu_at
+        .Around { button: prefs.Frame { x: b.x, y: b.y, w: b.w, h: b.h } }
+    } else {
+        .Below
+    }
+    let at = prefs.place(parent, w, h, where_, screen_of(r.window_handle(.Note), parent))
+    let _ = ui.WindowHost.set_panel_origin(host, at.x, at.y)
+    s.placed = .Some(win)
+}
+
+/// The part of the screen windows may cover, or plenty of room if unknown.
+priv fn screen_of(host: u64, around: prefs.Frame) -> prefs.Frame needs { ui.WindowHost } {
+    let _ = host
+    prefs.Frame { x: around.x - 4000.0, y: around.y - 4000.0, w: 8000.0 + around.w, h: 8000.0 + around.h }
+}
+
+priv fn Stage.give_focus(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    let .Some((win, turns)) = s.focus else { return }
+    if !r.is_open(win) { return }
+    if turns > 0 {
+        s.focus = .Some((win, turns - 1))
+        return
+    }
+    s.focus = .None
+    let _ = r.send(mut s, win, Msg.Paper, { mut s, move m, mut cmds =>
+        if m is .Paper { cmds.focus(ui.key("paper")) } else { s.inbox.push(m) }
+    })
+}
+
+/// Tells the input method where the caret is.
+priv fn Stage.place_caret(s: Stage, r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    if s.app.panel is .Some(_) { return }
+    let at = s.app.open[s.app.here()].editor.caret_box()
+    let cursor: [ui.ImeCursor; 1] = [ui.ImeCursor { x: at.x, y: at.y, w: at.w, h: at.h, sel_start: 0, sel_end: 0, active: 1, pad: 0 }]
+    let _ = ui.WindowHost.set_ime_cursor(r.window_handle(.Note), cursor)
+}
+
+/// Moves the blood on and hands its picture to the window.
+priv fn Stage.bleed(mut s: Stage, dt: f32, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, ui.MacUnsafeHost, gore.Host } {
+    if !s.app.bloody() && !s.app.pane.dirty() { return }
+    if !s.app.visible || !s.app.pane.awake() { return }
+    if !s.app.pane.fit(s.app.w, s.app.h, s.app.scale) { return }
+    if !s.app.pane.frame(dt) { return }
+    let (w, h) = s.app.pane.target()
+    let .Some(slot) = ui.ExternalSlot.new(1) else { return }
+    let texture = gore.Host.texture(s.app.pane.handle)
+    let ok = false
+    if texture != 0 {
+        let _ = r.with_window(.Note, { mut sh => ok = sh.bind_external(slot, .MetalTexture, texture, false) })
+    } else {
+        let need = w.to_u64() * h.to_u64() * 4
+        if s.pixels.len() != need { s.pixels = std.Vec.filled(need, 0u8) }
+        if gore.Host.read(s.app.pane.handle, mut s.pixels) == 0 { return }
+        let pixels = s.pixels
+        let _ = r.with_window(.Note, { mut sh => ok = sh.upload_external(slot, pixels, w.to_u64(), h.to_u64(), .Rgba8) })
+    }
+    s.app.blood = if ok { .Some(ui.ImageId.external(slot)) } else { .None }
+}
+
+/// Reads and uploads the pictures of the notes on screen.
+priv fn Stage.load_photos(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Fs } {
+    let i = s.app.here()
+    for path in s.app.open[i].editor.picture_refs() {
+        if s.app.knows_photo(path) { continue }
+        s.app.load_photo(path)
+    }
+    for k in 0..s.app.pictures.len() {
+        if s.app.pictures[k].image is .Some(_) || s.app.pictures[k].w == 0 { continue }
+        let rgba = std.mem.replace(mut s.app.pictures[k].rgba, [])
+        let (w, h) = (s.app.pictures[k].w.to_u64(), s.app.pictures[k].h.to_u64())
+        let id = ui.ImageId.none()
+        let _ = r.with_window(.Note, { mut sh => id = sh.upload_image(rgba, w, h) })
+        if !id.is_none() { s.app.pictures[k].image = .Some(id) }
+    }
+}
+
+/// Plays the script's next lines.
+priv fn Stage.play(mut s: Stage, dt: f32, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, notes.FileTimes, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    if !s.staged { return }
+    s.rest -= dt
+    if s.rest > 0.0 || s.focus is .Some(_) { return }
+    if s.cue >= s.cues.len() {
+        s.quit = true
+        return
+    }
+    let cue = s.cues[s.cue].clone()
+    s.cue += 1
+    let win = s.app.panel ?? Win.Note
+    let still = ui.Mods {}
+    match cue {
+        .Size { w, h } => s.resize(r.window_handle(.Note), w, h, false)
+        .Type { text } => {
+            // Letter by letter, as typed.
+            if text.is_empty() {
+                return
+            }
+            if text.len() > text.decode_char(0).len {
+                let first = text.decode_char(0).len
+                s.app.typed(win, text[0..first].clone())
+                s.cue -= 1
+                s.cues[s.cue] = .Type { text: text[first..text.len()].clone() }
+            } else {
+                s.app.typed(win, text)
+            }
+        }
+        .Press { key, mods } => if win == .Note { s.app.key(key, mods) } else { s.app.sheet_key(win, key, mods) }
+        .Move { x, y } => if win == .Note { s.app.moved(x, y) } else { s.app.sheet_moved(win, x, y) }
+        .Down { x, y, clicks } => if win == .Note { s.app.down(x, y, clicks, still) } else { s.app.sheet_down(win, x, y) }
+        .Up { x, y } => if win == .Note { s.app.up(x, y) } else { s.app.sheet_up(win, x, y) }
+        .Wheel { dx, dy } => if win == .Note { s.app.wheel(dx, dy, true) } else { s.app.sheet_wheel(win, dy) }
+        .Wait { s: seconds } => s.rest = seconds
+        .Shot { path, panel } => {
+            let host = r.window_handle(if panel { win } else { .Note })
+            if ui.WindowHost.screenshot(host, std.bytes.of_str(path)) == 0 { std.sys.Stdio.eprintln("margin: no picture for $path") }
+        }
+    }
+}

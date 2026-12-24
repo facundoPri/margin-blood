@@ -10,9 +10,11 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "buffer" }
         Dep { name: "calc" }
+        Dep { name: "desk", allow_ffi: true }
         Dep { name: "gore", allow_ffi: true }
+        Dep { name: "image", source: .Blood }
         Dep { name: "markdown" }
-        Dep { name: "notes", caps: [.Clock, .Fs] }
+        Dep { name: "notes", caps: [.Clock, .Fs], allow_ffi: true }
         Dep { name: "prefs", caps: [.Fs, .Env] }
     ]
 }

@@ -33,7 +33,12 @@ pub layer Ink.Window(host: u64): Ink needs { ui.WindowHost } {
         out.clear()
         for _ in 0..at.len { out.push(0.0) }
         if at.len == 0 || text.len() == 0 { return }
-        let _ = ui.WindowHost.field_offsets(host, std.bytes.of_str(text), size, face.to_u64(), at, mut out)
+        let bytes = std.bytes.of_str(text)
+        if ui.WindowHost.field_offsets(host, bytes, size, face.to_u64(), at, mut out) > 0 { return }
+        // On Linux `ui` only measures whole strings.
+        for i in 0..at.len {
+            if at[i] > 0 { out[i] = ui.WindowHost.measure_text(host, bytes[0..at[i]], size, face.to_u64(), []) }
+        }
     }
     fn stance(size: f32, face: u8) -> Stance {
         let m: [f32; 4] = [0.0; 4]

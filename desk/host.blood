@@ -1,0 +1,94 @@
+namespace desk
+
+/// `ui_host` is `ui.app.Runner.window_handle`. Answers 0 for "no" or "not here".
+pub extern service Host {
+    /// Becomes a menu bar app. Returns a descriptor that turns readable when `next` has something, or -1.
+    fn start() -> i32 = "desk_start";
+    /// Takes the next event: its kind in the first byte, then what it says. 0 when there is none; a
+    /// length over `out` means the event was too big and is lost.
+    fn next(mut out: [u8]) -> u64 = "desk_next";
+    /// Dark appearance, whether there is an accent and its red, green and blue, less transparency,
+    /// less motion.
+    fn system(mut out: [f32]) -> u64 = "desk_system";
+    /// Puts the menu bar item up, or relabels its "Show" with the global shortcut.
+    fn status_item(shortcut: [u8]) -> u64 = "desk_status_item";
+    /// Opens the dialog for a picture (0) or a folder (1). The answer comes as an event.
+    fn choose(what: u64) -> u64 = "desk_choose";
+    fn open_path(path: [u8]) -> u64 = "desk_open_path";
+    fn emoji() -> u64 = "desk_emoji";
+    /// Writes the picture on the clipboard to `path` as PNG.
+    fn clipboard_image(path: [u8]) -> u64 = "desk_clipboard_image";
+    /// Rewrites a picture `ui` cannot read (TIFF, HEIC) as PNG.
+    fn to_png(from: [u8], to: [u8]) -> u64 = "desk_to_png";
+    /// Lets files be dropped on the window.
+    fn accept_drops(ui_host: u64) -> u64 = "desk_accept_drops";
+    /// 1 when the pointer is over the window, 2 when it is not.
+    fn pointer(ui_host: u64) -> u64 = "desk_pointer";
+    /// Asks for `url`. The body comes as an event, empty if it failed.
+    fn fetch(url: [u8]) -> u64 = "desk_fetch";
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    /// An item of the menu bar's menu.
+    Menu { item: u8 }
+    /// The appearance, the accent or an accessibility setting changed.
+    System
+    /// A dialog closed; an empty path when it was cancelled.
+    Chosen { folder: bool, path: str }
+    Dropped { path: str }
+    Fetched { body: str }
+    /// The app opened again from the Finder or the Dock.
+    Reopen
+}
+
+pub const MENU_SHOW: u8 = 1
+pub const MENU_NEW: u8 = 2
+pub const MENU_BROWSE: u8 = 3
+pub const MENU_BLOOD: u8 = 4
+pub const MENU_SETTINGS: u8 = 5
+pub const MENU_QUIT: u8 = 6
+
+/// Reads what [[Host.next]] wrote.
+pub fn parse_event(raw: [u8]) -> Option<Event> {
+    if raw.len == 0 { return .None }
+    let rest = raw[1..raw.len]
+    match raw[0] {
+        1 => if rest.len > 0 { .Some(.Menu { item: rest[0] }) } else { .None }
+        2 => .Some(.System)
+        3 => .Some(.Chosen { folder: false, path: std.text.from_utf8_lossy(rest) })
+        4 => .Some(.Chosen { folder: true, path: std.text.from_utf8_lossy(rest) })
+        5 => .Some(.Dropped { path: std.text.from_utf8_lossy(rest) })
+        6 => .Some(.Fetched { body: std.text.from_utf8_lossy(rest) })
+        7 => .Some(.Reopen)
+        _ => .None
+    }
+}
+
+pub fn next_event() -> Option<Event> needs { Host } {
+    let out: [u8; 65536] = [0; 65536]
+    let n = Host.next(mut out)
+    if n == 0 { return .None }
+    if n > 65536 { return next_event() }
+    parse_event(out[0..n])
+}
+
+/// The system's look: dark, accent, less transparency, less motion.
+@derive(Copy)
+pub struct Look {
+    pub dark: bool = true
+    pub accent: Option<(f32, f32, f32)> = .None
+    pub reduce_transparency: bool = false
+    pub reduce_motion: bool = false
+}
+
+pub fn look() -> Look needs { Host } {
+    let out: [f32; 7] = [0.0; 7]
+    if Host.system(mut out) == 0 { return Look {} }
+    Look {
+        dark: out[0] > 0.5
+        accent: if out[1] > 0.5 { .Some((out[2], out[3], out[4])) } else { .None }
+        reduce_transparency: out[5] > 0.5
+        reduce_motion: out[6] > 0.5
+    }
+}

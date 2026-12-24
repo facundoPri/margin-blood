@@ -1,0 +1,154 @@
+//! The list behind ⌘K and ⌘P: a search field over rows, headers and separators.
+
+namespace margin
+
+pub struct Picker {
+    pub field: Field = Field {}
+    pub entries: Vec<prefs.Entry> = []
+    /// Rows that can be chosen.
+    pub enabled: Vec<bool> = []
+    /// The selected entry.
+    pub at: Option<u64> = .None
+    pub row_h: f32
+    pub height: f32 = 0.0
+    pub scroll: Spring = Spring { at: 0.0, to: 0.0, stiffness: 34.0 }
+    /// The selection's wash glides from row to row.
+    pub wash: Spring = Spring { at: 0.0, to: 0.0, stiffness: 60.0 }
+}
+
+pub fn Picker.new(row_h: f32) -> Picker { Picker { row_h } }
+
+/// Shows another list. `keep` stays on the selected row if it is still there.
+pub fn Picker.fill(mut k: Picker, move entries: Vec<prefs.Entry>, move enabled: Vec<bool>, keep: bool) {
+    let row = k.selected()
+    let at = k.at
+    k.entries = entries
+    k.enabled = enabled
+    if keep {
+        k.at = prefs.reselect(k.entries, row, at, { r => r < k.enabled.len() && k.enabled[r] })
+    } else {
+        k.at = prefs.step_from(k.entries, .None, true, { r => r < k.enabled.len() && k.enabled[r] })
+        k.scroll.jump(0.0)
+    }
+    k.reveal()
+    k.wash.jump(k.wash.to)
+}
+
+pub fn Picker.selected(k: Picker) -> Option<u64> { if k.at is .Some(i) { prefs.row_at(k.entries, i) } else { .None } }
+
+pub fn Picker.can(k: Picker, row: u64) -> bool { row < k.enabled.len() && k.enabled[row] }
+
+pub fn Picker.step(mut k: Picker, forward: bool) {
+    let to = prefs.step_from(k.entries, k.at, forward, { r => r < k.enabled.len() && k.enabled[r] })
+    if to is .Some(_) {
+        k.at = to
+        k.reveal()
+    }
+}
+
+/// Selects the row under the pointer. Returns whether that is new.
+pub fn Picker.point_at(mut k: Picker, row: u64) -> bool {
+    if !k.can(row) || k.selected() == .Some(row) { return false }
+    k.at = prefs.entry_of(k.entries, row)
+    k.wash.to = k.top_of(k.at ?? 0)
+    true
+}
+
+priv fn Picker.entry_height(k: Picker, i: u64) -> f32 {
+    match k.entries[i] {
+        .Header { .. } => prefs.POPOVER_HEADER_HEIGHT
+        .Separator => 1.0 + prefs.POPOVER_ROW_INSET
+        .Row { .. } => k.row_h
+    }
+}
+
+/// Where entry `i` starts, from the top of the list.
+priv fn Picker.top_of(k: Picker, i: u64) -> f32 {
+    let y = prefs.POPOVER_ROW_INSET
+    for j in 0..i { y += k.entry_height(j) }
+    y
+}
+
+priv fn Picker.view_height(k: Picker) -> f32 { std.f32.max(k.height - prefs.POPOVER_FIELD_HEIGHT, 0.0) }
+
+priv fn Picker.max_scroll(k: Picker) -> f32 {
+    std.f32.max(k.top_of(k.entries.len()) + prefs.POPOVER_ROW_INSET - k.view_height(), 0.0)
+}
+
+pub fn Picker.reveal(mut k: Picker) {
+    let .Some(i) = k.at else { return }
+    let y = k.top_of(i)
+    k.wash.to = y
+    if k.height <= 0.0 { return }
+    let h = k.entry_height(i)
+    // The first row brings its header along.
+    let from = if i > 0 && k.entries[i - 1] is .Header { .. } { y - prefs.POPOVER_HEADER_HEIGHT } else { y }
+    if from - prefs.POPOVER_ROW_INSET < k.scroll.to {
+        k.scroll.to = from - prefs.POPOVER_ROW_INSET
+    } else if y + h + prefs.POPOVER_ROW_INSET > k.scroll.to + k.view_height() {
+        k.scroll.to = y + h + prefs.POPOVER_ROW_INSET - k.view_height()
+    }
+    k.scroll.to = std.f32.clamp(k.scroll.to, 0.0, k.max_scroll())
+}
+
+pub fn Picker.wheel(mut k: Picker, dy: f32) { k.scroll.jump(std.f32.clamp(k.scroll.to - dy, 0.0, k.max_scroll())) }
+
+pub fn Picker.tick(mut k: Picker, dt: f32, moving: bool) {
+    if !moving {
+        k.scroll.jump(k.scroll.to)
+        k.wash.jump(k.wash.to)
+    }
+    k.scroll.tick(dt)
+    k.wash.tick(dt)
+}
+
+pub fn Picker.gliding(k: Picker) -> bool { !k.scroll.resting() || !k.wash.resting() }
+
+/// The whole panel, `w` wide, with `row` drawing what a row says.
+pub fn Picker.paint(
+    k: Picker,
+    mut p: Paper,
+    skin: Skin,
+    w: f32,
+    hint: str,
+    empty: str,
+    caret: f32,
+    row: |mut Paper, u64, ui.Rect, bool| -> (),
+) needs { Ink } {
+    let fh = prefs.POPOVER_FIELD_HEIGHT
+    let pad = prefs.POPOVER_ROW_INSET + prefs.POPOVER_ROW_PADDING
+    p.plane(.Some(ui.Rect.new(0.0, fh, w, std.f32.max(k.height - fh, 0.0))))
+    if k.entries.is_empty() {
+        p.text(ui.Rect.new(0.0, fh, w, k.height - fh), empty, prefs.POPOVER_TEXT, skin.text_dim, FACE_BODY, .Center)
+    }
+    if k.at is .Some(i) {
+        let y = fh - k.scroll.at + k.wash.at
+        let at = ui.Rect.new(prefs.POPOVER_ROW_INSET, y, w - 2.0 * prefs.POPOVER_ROW_INSET, k.entry_height(i))
+        p.fill(at, skin.accent_wash, prefs.POPOVER_ROW_RADIUS)
+        let bar = prefs.POPOVER_INDICATOR_HEIGHT
+        p.fill(ui.Rect.new(at.x, at.y + (at.h - bar) / 2.0, prefs.POPOVER_INDICATOR_WIDTH, bar), skin.accent, 1.5)
+    }
+    let y = fh - k.scroll.at + prefs.POPOVER_ROW_INSET
+    for i in 0..k.entries.len() {
+        let h = k.entry_height(i)
+        if y + h > fh && y < k.height {
+            match k.entries[i] {
+                .Header { title } => p.text(ui.Rect.new(pad, y + h - 20.0, w - 2.0 * pad, 16.0), title.upper(), prefs.POPOVER_HEADER_TEXT, skin.text_dim, FACE_SEMIBOLD)
+                .Separator => p.fill(ui.Rect.new(pad, y + prefs.POPOVER_ROW_INSET / 2.0, w - 2.0 * pad, 1.0), skin.hairline)
+                .Row { row: r } => {
+                    let at = ui.Rect.new(prefs.POPOVER_ROW_INSET, y, w - 2.0 * prefs.POPOVER_ROW_INSET, h)
+                    p.hit(at, .PickerRow { row: r })
+                    let inner = ui.Rect.new(at.x + prefs.POPOVER_ROW_PADDING, y, at.w - 2.0 * prefs.POPOVER_ROW_PADDING + 2.0, h)
+                    row(mut p, r, inner, k.at == .Some(i))
+                }
+            }
+        }
+        y += h
+    }
+    p.plane()
+    let side = prefs.POPOVER_FIELD_ICON
+    p.icon(.Search, pad, (fh - side) / 2.0, side, skin.accent)
+    let left = pad + side + 9.0
+    k.field.paint(mut p, skin, ui.Rect.new(left, 0.0, w - left - pad, fh), prefs.POPOVER_FIELD_TEXT, hint, true, caret)
+    p.fill(ui.Rect.new(0.0, fh - 1.0, w, 1.0), skin.hairline)
+}

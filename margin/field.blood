@@ -1,0 +1,150 @@
+//! A one-line text field: the search fields, the theme name, the hex colors.
+
+namespace margin
+
+pub struct Field {
+    pub text: str = ""
+    pub cursor: u64 = 0
+    /// Everything is selected; the next edit replaces it.
+    pub all: bool = false
+    /// What an input method is composing, at `mark`.
+    pub mark: Option<markdown.Range> = .None
+}
+
+pub fn Field.with(text: str, all: bool = false) -> Field { Field { text: text.clone(), cursor: text.len(), all: all && !text.is_empty() } }
+
+pub fn Field.clear(mut f: Field) { f.replace_all("") }
+
+pub fn Field.replace_all(mut f: Field, text: str) {
+    f.text = text.clone()
+    f.cursor = text.len()
+    f.all = false
+    f.mark = .None
+}
+
+priv fn Field.target(f: Field) -> markdown.Range {
+    if f.all { return markdown.Range.new(0, f.text.len()) }
+    if f.mark is .Some(m) { return m }
+    markdown.Range.new(f.cursor, f.cursor)
+}
+
+priv fn Field.splice(mut f: Field, at: markdown.Range, new: str) {
+    let out = f.text[0..at.start].clone()
+    out.push(new)
+    out.push(f.text[at.end..f.text.len()])
+    f.text = out
+    f.cursor = at.start + new.len()
+    f.all = false
+    f.mark = .None
+}
+
+/// Typed or pasted text; line breaks and tabs become spaces.
+pub fn Field.insert(mut f: Field, text: str) {
+    let flat = ""
+    for (_, c) in text.char_indices() { if c == '\n' || c == '\r' || c == '\t' { flat.push(" ") } else { flat.push_char(c) } }
+    let at = f.target()
+    f.splice(at, flat)
+}
+
+pub fn Field.compose(mut f: Field, text: str, caret: u64) {
+    let at = f.target()
+    f.splice(at, text)
+    if !text.is_empty() {
+        f.mark = .Some(markdown.Range.new(at.start, at.start + text.len()))
+        f.cursor = at.start + std.num.min(caret, text.len())
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum FieldChange {
+    /// Not a key for a field.
+    Pass
+    Moved
+    Edited
+}
+
+/// A key pressed in the field.
+pub fn Field.key(mut f: Field, key: ui.KeyIn, mods: ui.Mods) -> FieldChange {
+    let n = f.text.len()
+    let before = f.text.clone()
+    match key {
+        .Left => f.go(if mods.cmd || f.all { 0 } else if mods.opt { f.word_start() } else { f.back() })
+        .Right => f.go(if mods.cmd || f.all { n } else { f.ahead() })
+        .Home => f.go(0)
+        .End => f.go(n)
+        .Backspace => {
+            if f.all {
+                f.clear()
+            } else {
+                let from = if mods.cmd { 0 } else if mods.opt { f.word_start() } else { f.back() }
+                f.splice(markdown.Range.new(from, f.cursor), "")
+            }
+        }
+        .Delete => if f.all { f.clear() } else { f.splice(markdown.Range.new(f.cursor, f.ahead()), "") }
+        .Space => {
+            if mods.cmd || mods.ctrl { return .Pass }
+            f.insert(" ")
+        }
+        .Char { ch } => {
+            if ch == 97 && mods.cmd && !mods.shift {
+                f.all = n > 0
+                f.cursor = n
+            } else if ch == 117 && mods.ctrl {
+                f.splice(markdown.Range.new(0, if f.all { n } else { f.cursor }), "")
+            } else {
+                return .Pass
+            }
+        }
+        _ => return .Pass
+    }
+    if f.text == before { .Moved } else { .Edited }
+}
+
+priv fn Field.go(mut f: Field, to: u64) {
+    f.cursor = to
+    f.all = false
+}
+
+priv fn Field.back(f: Field) -> u64 {
+    if f.cursor == 0 { return 0 }
+    let at = f.cursor - 1
+    while at > 0 && !f.text.is_char_boundary(at) { at -= 1 }
+    at
+}
+
+priv fn Field.ahead(f: Field) -> u64 {
+    if f.cursor >= f.text.len() { return f.text.len() }
+    f.cursor + f.text.decode_char(f.cursor).len
+}
+
+priv fn Field.word_start(f: Field) -> u64 {
+    let at = f.cursor
+    while at > 0 && f.text.byte(at - 1) == 32 { at -= 1 }
+    while at > 0 && f.text.byte(at - 1) != 32 { at -= 1 }
+    at
+}
+
+/// The field's text and caret in `at`, with `hint` while it is empty.
+pub fn Field.paint(f: Field, mut p: Paper, skin: Skin, at: ui.Rect, size: f32, hint: str, focused: bool, alpha: f32, face: u8 = FACE_BODY) needs { Ink } {
+    let x = at.x
+    let before = text_width(f.text[0..f.cursor], size, face)
+    // Long text scrolls so the caret stays in.
+    if before > at.w - 4.0 { x -= before - (at.w - 4.0) }
+    if f.all {
+        let w = text_width(f.text, size, face)
+        p.fill(ui.Rect.new(x, at.y + at.h / 2.0 - 9.0, w, 18.0), skin.selection, 3.0)
+    }
+    if f.text.is_empty() {
+        p.text(at, hint, size, skin.popover_placeholder, face)
+    } else {
+        p.text(ui.Rect.new(x, at.y, at.w + (at.x - x), at.h), f.text, size, skin.text, face)
+        if f.mark is .Some(m) {
+            let a = text_width(f.text[0..m.start], size, face)
+            let b = text_width(f.text[0..m.end], size, face)
+            p.fill(ui.Rect.new(x + a, at.y + at.h / 2.0 + size * 0.62, b - a, 1.0), skin.text)
+        }
+    }
+    if focused && !f.all && alpha > 0.0 {
+        p.fill(ui.Rect.new(x + before, at.y + (at.h - 17.0) / 2.0, 2.0, 17.0), ui.Color.scale_alpha(skin.accent, alpha), 1.0)
+    }
+}

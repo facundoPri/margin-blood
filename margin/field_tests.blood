@@ -1,0 +1,42 @@
+namespace margin
+
+const PLAIN: ui.Mods = ui.Mods {}
+const CMD: ui.Mods = ui.Mods { cmd: true }
+const OPT: ui.Mods = ui.Mods { opt: true }
+
+test "a field takes text at the caret and flattens lines" {
+    let f = Field.with("ab")
+    f.key(.Left, PLAIN)
+    f.insert("x\ny")
+    assert f.text == "ax yb"
+    assert f.cursor == 4
+}
+
+test "selecting everything makes the next edit replace it" {
+    let f = Field.with("naïve")
+    assert f.key(.Char { ch: 97 }, CMD) == .Moved
+    assert f.all
+    f.insert("é")
+    assert f.text == "é"
+    assert f.key(.Backspace, PLAIN) == .Edited
+    assert f.text == ""
+    assert f.key(.Backspace, PLAIN) == .Moved
+}
+
+test "deleting a word and to the start" {
+    let f = Field.with("two small words")
+    f.key(.Backspace, OPT)
+    assert f.text == "two small "
+    f.key(.Backspace, CMD)
+    assert f.text == ""
+}
+
+test "composition replaces itself until committed" {
+    let f = Field.with("a")
+    f.compose("´", 2)
+    f.compose("á", 2)
+    assert f.text == "aá"
+    f.insert("á")
+    assert f.text == "aá"
+    assert f.mark is .None
+}

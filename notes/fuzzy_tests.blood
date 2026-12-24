@@ -1,7 +1,7 @@
 /// Search tests, ported one for one from the Rust crate's.
 namespace notes
 
-priv fn item(title: view str, body: view str) -> SearchItem { SearchItem { title, body } }
+priv fn item(title: str, body: str) -> SearchItem { SearchItem { title: title.clone(), body: body.clone() } }
 
 priv fn ranked(query: str, items: [SearchItem]) -> Vec<u64> {
     let out: Vec<u64> = []
@@ -12,7 +12,7 @@ priv fn ranked(query: str, items: [SearchItem]) -> Vec<u64> {
 priv fn search_all(query: str, titles: Vec<str>, bodies: Vec<str>) -> Vec<SearchHit> {
     let list: Vec<SearchItem> = []
     for i in 0..titles.len() {
-        if titles.get_view(i) is .Some(title) && bodies.get_view(i) is .Some(body) { list.push(item(title, body)) }
+        if titles.get_view(i) is .Some(title) && bodies.get_view(i) is .Some(body) { list.push(item(title.to_owned(), body.to_owned())) }
     }
     search(query, list)
 }

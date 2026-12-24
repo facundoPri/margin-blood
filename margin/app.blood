@@ -1,0 +1,678 @@
+//! The app: the open notes, what is over them, and what each command does.
+//! Nothing here talks to a window; what it wants done comes out as [[Ask]]s.
+
+namespace margin
+
+/// The windows. One panel is open at a time.
+@derive(Copy, Eq, Show)
+pub enum Win {
+    Note
+    Actions
+    Browser
+    Menu
+    Settings
+}
+
+/// Something only the outside can do.
+@derive(Eq, Show)
+pub enum Ask {
+    Copy { text: str }
+    Paste
+    /// Give a window the keyboard.
+    Focus { win: Win }
+    /// The note's height, keeping its top edge.
+    Height { h: f32 }
+    /// Move or resize the note by dragging: an edge, or the whole of it.
+    Move { dx: f32, dy: f32 }
+    Resize { left: f32, top: f32, right: f32, bottom: f32 }
+    ChooseImage
+    ChooseFolder
+    OpenFile { path: str }
+    /// The global shortcut changed.
+    Hotkey
+    /// The system's emoji panel.
+    Emoji
+    Quit
+}
+
+pub struct Open {
+    pub id: notes.NoteId
+    pub editor: Editor
+    pub saved: str
+    pub modified: std.time.Timestamp
+}
+
+/// A note leaving while another comes in.
+pub struct Leaving {
+    pub note: notes.NoteId
+    pub slide: prefs.Slide
+    pub ms: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Bump {
+    pub sign: f32
+    pub ms: f32 = 0.0
+}
+
+/// A row of the browser.
+pub struct Item {
+    pub id: notes.NoteId
+    pub title: str
+    pub text: str
+    pub pinned: bool
+    pub modified: std.time.Timestamp
+    pub characters: u64
+    /// The letters of the title the search found.
+    pub found: Vec<prefs.ByteRange> = []
+}
+
+/// What the pointer is moving, outside the text.
+@derive(Copy)
+pub enum Carry {
+    None
+    /// The window, held at a point of it.
+    Window { x: f32, y: f32 }
+    /// An edge: -1 left or top, 1 right or bottom, 0 not that way.
+    Edge { ex: i32, ey: i32, x: f32, y: f32 }
+    /// A press on a button, which acts when let go over it.
+    Press { target: Target }
+}
+
+pub struct App {
+    pub store: notes.Store
+    pub notes: Vec<notes.NoteMeta>
+    pub current: notes.NoteId
+    pub open: Vec<Open> = []
+    pub settings: prefs.Settings
+    pub settings_file: str
+    pub state: prefs.UiState
+    pub state_file: str
+    pub builtins: Vec<prefs.ThemeSpec>
+    pub system: prefs.System = prefs.System {}
+    /// macOS asks for less motion.
+    pub still: bool = false
+    pub calc: calc.Calculator
+    pub theme: prefs.ThemeSpec
+    pub skin: Skin
+    /// The skin a theme change fades from, and how far along it is.
+    pub was: Skin
+    pub worn: f32 = 1.0
+    pub paper: Paper = Paper {}
+    pub sheet: Paper = Paper {}
+    pub w: f32 = 720.0
+    pub h: f32 = 440.0
+    pub scale: f32 = 2.0
+    pub visible: bool = true
+    pub focused: bool = true
+    pub hover: Hover = Hover {}
+    pub carry: Carry = .None
+    pub inside: bool = false
+    pub px: f32 = 0.0
+    pub py: f32 = 0.0
+    pub chrome: Spring = Spring { at: 0.0, to: 0.0, stiffness: 26.0 }
+    pub fold: Spring = Spring { at: 1.0, to: 1.0, stiffness: 24.0 }
+    /// Seconds the pointer has rested on the hovered button.
+    pub rested: f32 = 0.0
+    pub panel: Option<Win> = .None
+    pub picker: Picker = Picker { row_h: 28.0 }
+    pub list: prefs.ActionList = prefs.ActionList { state: prefs.ActionState {} }
+    pub items: Vec<Item> = []
+    pub menu: prefs.Menu = .Heading
+    pub menu_at: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub sheet_hover: Option<Target> = .None
+    /// Seconds the panel has been open.
+    pub opened: f32 = 0.0
+    /// The caret of a panel's field.
+    pub blink: f32 = 0.0
+    pub leaving: Option<Leaving> = .None
+    pub bump: Option<Bump> = .None
+    pub swipe: prefs.SwipeTracker = prefs.SwipeTracker {}
+    /// Seconds since the last wheel event: gestures end without saying so.
+    pub wheel_idle: f32 = 10.0
+    pub auto: prefs.AutoSize = prefs.AutoSize {}
+    /// The note and text version last measured for its height.
+    pub measured: Option<(notes.NoteId, u64)> = .None
+    /// Seconds until the open notes are written.
+    pub save_in: Option<f32> = .None
+    pub settings_in: Option<f32> = .None
+    pub pane: gore.Pane
+    pub gore_seed: u64 = 1
+    /// What the blood is drawn as, once the GPU has drawn some.
+    pub blood: Option<ui.ImageId> = .None
+    /// Seconds negative results keep dripping, and until the next drop.
+    pub bleed: f32 = 0.0
+    pub next_drip: f32 = 0.0
+    pub pictures: Vec<Photo> = []
+    pub setup: Setup = Setup {}
+    pub asks: Vec<Ask> = []
+    pub log: Vec<str> = []
+}
+
+/// A picture of the notes: its pixels wait here to be uploaded.
+pub struct Photo {
+    pub path: str
+    pub size: buffer.Pixels
+    pub rgba: Vec<u8> = []
+    pub w: u32 = 0
+    pub h: u32 = 0
+    pub image: Option<ui.ImageId> = .None
+}
+
+pub fn gore_style(s: prefs.BloodSettings, dark: bool) -> gore.Style {
+    gore.Style { light: !dark, drips: s.drips, heartbeat: s.heartbeat, intensity: s.intensity }
+}
+
+pub fn App.new(move store: notes.Store, move settings: prefs.Settings, settings_file: str, move state: prefs.UiState, state_file: str) -> App needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } fails { std.sys.IoError } {
+    let metas = store.list()?
+    if metas.is_empty() {
+        store.create(.None, "")?
+        metas = store.list()?
+    }
+    let current = metas[0].id.clone()
+    if state.last_note is .Some(last) {
+        for m in metas {
+            if m.id.value == last { current = m.id.clone() }
+        }
+    }
+    let builtins = prefs.builtin_themes()
+    settings.migrate_single_theme(builtins)
+    settings.rename_shadowed_themes(builtins)
+    let theme = prefs.resolve_look(settings.look(), settings.custom_themes, prefs.System {}, builtins)
+    let skin = Skin.of(prefs.Palette.derive(theme))
+    let a = App {
+        store
+        notes: metas
+        current
+        settings_file: settings_file.clone()
+        state
+        state_file: state_file.clone()
+        builtins
+        calc: calc.Calculator.new(calc.Rates.fallback())
+        theme
+        skin
+        was: skin
+        pane: gore.Pane.new(41, gore_style(settings.blood, skin.dark))
+        auto: prefs.AutoSize.new(settings.auto_size)
+        settings
+    }
+    a.fold.jump(if a.settings.format_bar_collapsed { 0.0 } else { 1.0 })
+    if a.state.frame is .Some(f) {
+        a.w = f.w
+        a.h = f.h
+    }
+    let at = a.open_note(a.current.clone())
+    a.start_bleeding()
+    let _ = at
+    a
+}
+
+/// Whether things move.
+pub fn App.moving(a: App) -> bool { !a.still && !a.settings.blood.reduce_motion }
+
+pub fn App.bloody(a: App) -> bool { a.settings.blood.enabled }
+
+pub fn App.say(mut a: App, what: str) { a.log.push(what.clone()) }
+
+// ---- notes ---------------------------------------------------------------
+
+pub fn App.note_at(a: App, id: notes.NoteId) -> Option<u64> {
+    for i in 0..a.notes.len() {
+        if a.notes[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn App.open_at(a: App, id: notes.NoteId) -> Option<u64> {
+    for i in 0..a.open.len() {
+        if a.open[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The current note's place in `open`; it is always open.
+pub fn App.here(a: App) -> u64 { a.open_at(a.current) ?? 0 }
+
+pub fn App.is_pinned(a: App, id: notes.NoteId) -> bool { if a.note_at(id) is .Some(i) { a.notes[i].pinned } else { false } }
+
+/// Opens note `id`, or finds it open.
+priv fn App.open_note(mut a: App, id: notes.NoteId) -> u64 needs { std.sys.Fs } {
+    if a.open_at(id) is .Some(i) { return i }
+    let text = match try a.store.load(id) {
+        .Ok(t) => t
+        .Err(_) => {
+            a.say("cannot read note ${id.value}")
+            ""
+        }
+    }
+    let e = Editor.new(text)
+    e.base = a.settings.font_size
+    let modified = if a.note_at(id) is .Some(i) { a.notes[i].modified } else { std.time.Timestamp { ns: 0 } }
+    a.open.push(Open { id: id.clone(), editor: e, saved: text, modified })
+    a.open.len() - 1
+}
+
+priv fn App.relist(mut a: App) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    match try a.store.list() {
+        .Ok(all) => a.notes = all
+        .Err(_) => a.say("cannot list the notes")
+    }
+}
+
+/// Writes the notes that changed.
+pub fn App.save_all(mut a: App) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    a.save_in = .None
+    let wrote = false
+    for i in 0..a.open.len() { wrote = a.save_open(i) || wrote }
+    if !wrote { return }
+    a.relist()
+    for i in 0..a.open.len() {
+        let at = a.note_at(a.open[i].id)
+        if at is .Some(n) && a.open[i].editor.text() == a.open[i].saved { a.open[i].modified = a.notes[n].modified }
+    }
+}
+
+priv fn App.save_open(mut a: App, i: u64) -> bool needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    let text = a.open[i].editor.text().to_owned()
+    if text == a.open[i].saved { return false }
+    match try a.store.save(a.open[i].id, text) {
+        .Ok(_) => {
+            a.open[i].saved = text
+            true
+        }
+        .Err(_) => {
+            a.say("cannot save note ${a.open[i].id.value}")
+            false
+        }
+    }
+}
+
+/// Makes `id` the current note; it slides in from `toward` when given.
+pub fn App.show_note(mut a: App, id: notes.NoteId, toward: Option<prefs.SwipeDirection>) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    a.save_all()
+    if !a.swipe.has_fired() { a.swipe = prefs.SwipeTracker {} }
+    let i = a.open_note(id)
+    let was = a.current.clone()
+    a.bump = .None
+    // A slide interrupted: the one coming in leaves from where it is.
+    let from = if a.leaving is .Some(l) { l.slide.positions(l.ms).0 } else { 0.0 }
+    a.leaving = .None
+    if toward is .Some(way) && was != id && a.moving() && a.open_at(was) is .Some(_) {
+        a.leaving = .Some(Leaving { note: was, slide: prefs.Slide { outgoing_from: from, sign: way.sign() } })
+    }
+    a.current = id.clone()
+    a.state.last_note = .Some(id.value.clone())
+    a.open[i].editor.touch()
+    a.hover = Hover {}
+    a.save_state()
+    a.start_bleeding()
+}
+
+pub fn App.save_state(mut a: App) needs { std.sys.Fs } {
+    if (try a.state.save(a.state_file)) is .Err(_) { a.say("cannot write ${a.state_file}") }
+}
+
+pub fn App.new_note(mut a: App) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    a.close_panel()
+    a.save_all()
+    match try a.store.create(.Some(a.current.clone()), "") {
+        .Ok(id) => {
+            a.relist()
+            a.show_note(id, .Some(.Next))
+        }
+        .Err(_) => a.say("cannot create a note")
+    }
+}
+
+pub fn App.duplicate_note(mut a: App) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    a.close_panel()
+    a.save_all()
+    match try a.store.duplicate(a.current) {
+        .Ok(id) => {
+            a.relist()
+            a.show_note(id, .Some(.Next))
+        }
+        .Err(_) => a.say("cannot duplicate the note")
+    }
+}
+
+pub fn App.toggle_pin(mut a: App, id: notes.NoteId) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    let on = !a.is_pinned(id)
+    if (try a.store.set_pinned(id, on)) is .Err(_) {
+        a.say("cannot pin the note")
+        return
+    }
+    a.relist()
+    a.refresh_browser()
+}
+
+/// To the next or previous note, or a nudge at the end of the row.
+pub fn App.go(mut a: App, way: prefs.SwipeDirection) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    let .Some(i) = a.note_at(a.current) else { return }
+    let to: Option<u64> = match way {
+        .Next => if i + 1 < a.notes.len() { .Some(i + 1) } else { .None }
+        .Previous => if i > 0 { .Some(i - 1) } else { .None }
+    }
+    match to {
+        .Some(n) => {
+            let id = a.notes[n].id.clone()
+            a.show_note(id, .Some(way))
+        }
+        .None => if a.moving() { a.bump = .Some(Bump { sign: way.sign() }) }
+    }
+}
+
+/// Moves `id` to the trash and shows its neighbour. There is always a note.
+pub fn App.delete_note(mut a: App, id: notes.NoteId) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    let .Some(i) = a.note_at(id) else { return }
+    if a.open_at(id) is .Some(o) { a.save_open(o) }
+    if (try a.store.delete(id)) is .Err(_) {
+        a.say("cannot delete the note")
+        return
+    }
+    a.relist()
+    if a.notes.is_empty() {
+        if (try a.store.create(.None, "")) is .Err(_) { a.say("cannot create a note") }
+        a.relist()
+    }
+    if id == a.current && !a.notes.is_empty() {
+        let next = i < a.notes.len()
+        let to = a.notes[if next { i } else { a.notes.len() - 1 }].id.clone()
+        a.show_note(to, if a.panel is .None { .Some(if next { .Next } else { .Previous }) } else { .None })
+        if a.bloody() { a.pane.flood() }
+    }
+    // The one sliding out is still drawn; it goes with the next deletion.
+    let gone = a.leaving is .Some(l) && l.note == id
+    if !gone { a.open.retain({ o => o.id != id }) }
+    a.refresh_browser()
+}
+
+/// Notes edited, added or removed by something else.
+pub fn App.reload(mut a: App) needs { std.sys.Fs, std.sys.Clock, notes.FileTimes } {
+    a.relist()
+    let resaved = false
+    let i: u64 = 0
+    while i < a.open.len() {
+        let known = a.note_at(a.open[i].id)
+        let dirty = a.open[i].editor.text() != a.open[i].saved
+        match known {
+            .None => {
+                // Unsaved work for a file deleted elsewhere is written back.
+                if dirty {
+                    resaved = a.save_open(i) || resaved
+                } else if a.open[i].id != a.current {
+                    let gone = a.open[i].id.clone()
+                    a.open.retain({ o => o.id != gone })
+                    continue
+                }
+            }
+            .Some(n) => if !dirty && a.open[i].modified != a.notes[n].modified {
+                if (try a.store.load(a.open[i].id)) is .Ok(text) {
+                    if text != a.open[i].saved {
+                        a.open[i].editor.set_text(text)
+                        a.open[i].saved = text
+                    }
+                    a.open[i].modified = a.notes[n].modified
+                }
+            }
+        }
+        i += 1
+    }
+    if resaved { a.relist() }
+    if a.notes.is_empty() {
+        if (try a.store.create(.None, "")) is .Err(_) { a.say("cannot create a note") }
+        a.relist()
+    }
+    if a.note_at(a.current) is .None && !a.notes.is_empty() {
+        let stale = a.current.clone()
+        let first = a.notes[0].id.clone()
+        a.show_note(first, .None)
+        a.open.retain({ o => o.id != stale })
+    }
+    a.refresh_browser()
+}
+
+// ---- settings ------------------------------------------------------------
+
+pub fn App.persist(mut a: App, key: prefs.SettingKey) needs { std.sys.Fs } {
+    let done: Option<()> = try prefs.save_setting(a.settings_file, a.settings, key)
+    if done is .None { a.say("cannot write ${a.settings_file}") }
+}
+
+/// Wears the theme the settings and the system ask for.
+pub fn App.dress(mut a: App) {
+    let theme = prefs.resolve_look(a.settings.look(), a.settings.custom_themes, a.system, a.builtins)
+    if theme == a.theme { return }
+    a.was = a.shown_skin()
+    a.worn = if a.moving() { 0.0 } else { 1.0 }
+    a.skin = Skin.of(prefs.Palette.derive(theme))
+    a.theme = theme
+    a.pane.set_style(gore_style(a.settings.blood, a.skin.dark))
+}
+
+/// The skin on screen, between two while a change fades.
+pub fn App.shown_skin(a: App) -> Skin { Skin.mix(a.was, a.skin, ease_out(a.worn)) }
+
+pub fn App.set_zoom(mut a: App, size: f32) needs { std.sys.Fs } {
+    let size = std.f32.clamp(size, prefs.MIN_FONT_SIZE, prefs.MAX_FONT_SIZE)
+    if size == a.settings.font_size { return }
+    a.settings.font_size = size
+    for i in 0..a.open.len() {
+        a.open[i].editor.base = size
+        a.open[i].editor.touch()
+    }
+    a.persist(.FontSize)
+}
+
+pub fn App.set_blood(mut a: App, move blood: prefs.BloodSettings) needs { std.sys.Fs } {
+    let on = blood.enabled && !a.settings.blood.enabled
+    if !blood.enabled && a.settings.blood.enabled { a.pane.start_wipe() }
+    a.settings.blood = blood
+    a.pane.set_style(gore_style(a.settings.blood, a.skin.dark))
+    a.persist(.Blood)
+    if on { a.splatter() }
+}
+
+// ---- panels --------------------------------------------------------------
+
+pub fn App.close_panel(mut a: App) {
+    if a.panel is .None { return }
+    a.panel = .None
+    a.sheet_hover = .None
+    a.asks.push(.Focus { win: .Note })
+}
+
+priv fn App.open_panel(mut a: App, win: Win) {
+    a.panel = .Some(win)
+    a.opened = 0.0
+    a.blink = 0.0
+    a.sheet_hover = .None
+    a.rested = 0.0
+    a.asks.push(.Focus { win })
+}
+
+pub fn App.toggle_panel(mut a: App, win: Win) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes } {
+    if a.panel == .Some(win) {
+        a.close_panel()
+        return
+    }
+    match win {
+        .Actions => {
+            let i = a.note_at(a.current) ?? 0
+            a.list = prefs.ActionList { state: prefs.ActionState {
+                pinned: a.is_pinned(a.current)
+                format_bar_hidden: !a.settings.show_format_bar
+                auto_size: a.auto.on
+                blood_on: a.bloody()
+                has_previous: i > 0
+                has_next: i + 1 < a.notes.len()
+            } }
+            a.picker = Picker.new(prefs.POPOVER_ROW_HEIGHT)
+            a.fill_actions()
+        }
+        .Browser => {
+            a.save_all()
+            a.picker = Picker.new(prefs.NOTE_ROW_HEIGHT)
+            a.gather()
+            a.fill_browser(false)
+            if a.item_of(a.current) is .Some(row) { a.picker.point_at(row) }
+            a.picker.wash.jump(a.picker.wash.to)
+            a.picker.reveal()
+        }
+        .Settings => a.setup = Setup {}
+        _ => {}
+    }
+    a.open_panel(win)
+}
+
+pub fn App.toggle_menu(mut a: App, menu: prefs.Menu, at: ui.Rect) {
+    if a.panel == .Some(Win.Menu) && a.menu == menu {
+        a.close_panel()
+        return
+    }
+    a.menu = menu
+    a.menu_at = at
+    a.open_panel(.Menu)
+}
+
+pub fn App.fill_actions(mut a: App) {
+    let entries = a.list.entries(a.picker.field.text.trim())
+    let enabled: Vec<bool> = []
+    for i in 0..prefs.ACTIONS.len { enabled.push(prefs.ACTIONS[i].enabled(a.list.state)) }
+    a.picker.fill(entries, enabled, false)
+    a.picker.height = std.f32.min(prefs.content_height(a.picker.entries, prefs.POPOVER_ROW_HEIGHT), a.actions_most())
+}
+
+priv fn App.actions_most(_a: App) -> f32 { prefs.POPOVER_FIELD_HEIGHT + prefs.ACTIONS_ROWS * prefs.POPOVER_ROW_HEIGHT }
+
+/// Reads what the browser lists.
+priv fn App.gather(mut a: App) needs { std.sys.Fs } {
+    a.items = []
+    for i in 0..a.notes.len() {
+        let id = a.notes[i].id.clone()
+        let text = if a.open_at(id) is .Some(o) { a.open[o].editor.text().to_owned() } else { a.store.load(id) ?? "" }
+        let title = notes.title_of(text)
+        let n: u64 = 0
+        for _ in text.char_indices() { n += 1 }
+        a.items.push(Item {
+            id
+            title: if title.trim() == "" { "Untitled" } else { title }
+            text
+            pinned: a.notes[i].pinned
+            modified: a.notes[i].modified
+            characters: n
+        })
+    }
+}
+
+priv fn App.item_of(a: App, id: notes.NoteId) -> Option<u64> {
+    for i in 0..a.items.len() {
+        if a.items[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn App.fill_browser(mut a: App, keep: bool) {
+    let query = a.picker.field.text.trim().clone()
+    let enabled: Vec<bool> = []
+    let pins: Vec<bool> = []
+    let items = std.mem.replace(mut a.items, [])
+    for i in 0..items.len() {
+        items[i].found = []
+        enabled.push(true)
+        pins.push(items[i].pinned)
+    }
+    let entries = if query == "" { prefs.browser_sections(pins) } else { prefs.browser_hits(found_in(mut items, query)) }
+    a.items = items
+    a.picker.fill(entries, enabled, keep)
+    a.picker.height = prefs.browser_height(a.picker.entries)
+}
+
+/// The rows `query` finds, best first; each learns which letters matched.
+priv fn found_in(mut items: Vec<Item>, query: str) -> Vec<u64> {
+    let hits = ranked(items, query)
+    let rows: Vec<u64> = []
+    for hit in hits {
+        rows.push(hit.index)
+        items[hit.index].found = prefs.char_ranges(items[hit.index].title, hit.title_matches.clone())
+    }
+    rows
+}
+
+priv fn ranked(items: [Item], query: str) -> Vec<notes.SearchHit> {
+    let search: Vec<notes.SearchItem> = []
+    for item in items { search.push(notes.SearchItem { title: item.title.clone(), body: item.text.clone() }) }
+    notes.search(query, search)
+}
+
+priv fn App.refresh_browser(mut a: App) needs { std.sys.Fs } {
+    if a.panel != .Some(Win.Browser) { return }
+    a.gather()
+    a.fill_browser(true)
+}
+
+// ---- blood ----------------------------------------------------------------
+
+/// A splash where the caret is.
+pub fn App.splatter(mut a: App) {
+    if !a.bloody() { return }
+    let e = a.open[a.here()].editor.caret_box()
+    a.gore_seed += 1
+    let y = std.f32.clamp(e.y + e.h / 2.0, 30.0, a.h - 30.0)
+    a.pane.burst(std.f32.clamp(e.x, 20.0, a.w - 20.0), y, 1.4, 0.0, - 0.4)
+    a.pane.burst(a.w * 0.5 + e.x * 0.2, y * 0.6 + a.h * 0.1, 0.9, 0.3, 0.2)
+}
+
+/// Lets the negative results of the note drip for a while.
+pub fn App.start_bleeding(mut a: App) {
+    a.bleed = 9.0
+    a.next_drip = 0.9
+}
+
+/// What the note did, as blood.
+pub fn App.spill(mut a: App, fx: Fx) {
+    if !a.bloody() { return }
+    let strength = 0.35 + a.settings.blood.intensity
+    match fx {
+        .Cut { at } => {
+            let y = at.y + at.h * 0.55
+            if at.w < 16.0 {
+                a.pane.burst(at.x + at.w / 2.0, y, 0.22 * strength, 0.25, - 0.3)
+            } else {
+                a.pane.excise(at.x, at.x + at.w, y)
+            }
+        }
+        .Slash { x0, x1, y } => a.pane.slash(x0, x1, y, strength)
+        .Wound { x, y } => {
+            a.pane.burst(x, y, 0.45 * strength, - 0.6, 0.1)
+            a.start_bleeding()
+        }
+        .Pop { x, y } => a.pane.burst(x, y, 0.3 * strength, 0.0, 0.0)
+        .Beat { weight } => a.pane.stroke(weight)
+    }
+}
+
+/// A drop from a negative result now and then.
+pub fn App.drip(mut a: App, dt: f32) {
+    if !a.bloody() || a.bleed <= 0.0 || a.leaving is .Some(_) { return }
+    a.bleed -= dt
+    a.next_drip -= dt
+    if a.next_drip > 0.0 { return }
+    let i = a.here()
+    let wounds: Vec<ui.Rect> = []
+    let e: view Editor = a.open[i].editor
+    for line in 0..e.results.len() {
+        if e.results[line] is .Some(r) && r.display.starts_with("-") && e.result_box(line) is .Some(at) {
+            if at.y > prefs.TITLE_BAR_HEIGHT * 0.6 && at.y + at.h < a.h - 20.0 { wounds.push(at) }
+        }
+    }
+    if wounds.is_empty() {
+        a.bleed = 0.0
+        return
+    }
+    a.gore_seed = a.gore_seed * 48271 % 2147483647 + 7
+    let at = wounds[a.gore_seed % wounds.len()]
+    let across = (a.gore_seed / 97 % 100).to_f32() / 100.0
+    a.pane.drip(at.x + at.w * across, at.y + at.h * 0.8, 1.7)
+    a.next_drip = 0.5 + (a.gore_seed / 13 % 100).to_f32() / 90.0
+}

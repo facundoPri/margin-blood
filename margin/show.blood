@@ -1,0 +1,251 @@
+//! Drawing the windows.
+
+namespace margin
+
+pub const TIP_DELAY: f32 = 0.55
+priv const TIP_FADE: f32 = 0.12
+/// How rounded the note and its panels are.
+pub const NOTE_RADIUS: f32 = 12.0
+pub const SETUP_SIZE: (f32, f32) = (440.0, 560.0)
+
+/// Lays out the notes on screen for the window's size.
+pub fn App.settle(mut a: App) needs { Ink } {
+    let i = a.here()
+    a.fit_editor(i)
+    if a.leaving is .Some(l) && a.open_at(l.note) is .Some(o) && o != i { a.fit_editor(o) }
+}
+
+priv fn App.fit_editor(mut a: App, i: u64) needs { Ink } {
+    let view = ui.Rect.new(0.0, 0.0, a.w, a.h)
+    let turned = a.open[i].editor.view != view || a.open[i].editor.scale != a.scale
+    a.open[i].editor.inset_top = prefs.TITLE_BAR_HEIGHT
+    a.open[i].editor.inset_bottom = prefs.PILL_CLEARANCE
+    a.open[i].editor.scale = a.scale
+    a.open[i].editor.view = view
+    a.open[i].editor.focused = a.focused && a.panel is .None && i == a.here()
+    a.open[i].editor.moving = a.moving()
+    if turned { a.open[i].editor.touch() }
+    a.open[i].editor.settle(a.calc)
+}
+
+/// Draws the note's window onto `a.paper`.
+pub fn App.paint(mut a: App) needs { Ink } {
+    let p = std.mem.replace(mut a.paper, Paper {})
+    a.paint_note(mut p)
+    a.paper = p
+}
+
+/// How far the notes are shifted, in points: (the one leaving, the current one).
+priv fn App.shifts(a: App) -> (f32, f32) {
+    let swipe = a.swipe.offset()
+    let nudge = if a.bump is .Some(b) { prefs.bump_offset(b.sign, b.ms) } else { 0.0 }
+    match a.leaving {
+        .Some(l) => {
+            let (out, into) = l.slide.positions(l.ms)
+            (out * a.w, into * a.w + swipe)
+        }
+        .None => (0.0, swipe + nudge)
+    }
+}
+
+priv fn App.paint_note(a: App, mut p: Paper) needs { Ink } {
+    let skin = a.shown_skin()
+    p.begin(a.w, a.h)
+    p.fill(ui.Rect.new(0.0, 0.0, a.w, a.h), skin.window_tint)
+    let (out, into) = a.shifts()
+    if a.leaving is .Some(l) && a.open_at(l.note) is .Some(o) { a.paint_editor(mut p, skin, o, out) }
+    a.paint_editor(mut p, skin, a.here(), into)
+    p.plane()
+    if a.bloody() && a.pane.awake() && a.blood is .Some(image) {
+        p.picture(ui.Rect.new(0.0, 0.0, a.w, a.h), image)
+        p.plane()
+    }
+    let bar = a.bar()
+    bar.paint_title(mut p, skin)
+    if a.panel is .Some(_) { p.hit(ui.Rect.new(0.0, 0.0, a.w, a.h), .Surface) }
+    bar.paint_buttons(mut p, skin)
+    bar.paint_pill(mut p, skin)
+    a.paint_hint(mut p, skin)
+    // The rim, over everything.
+    p.plane()
+    p.frame(ui.Rect.new(0.0, 0.0, a.w, a.h), ui.Color.clear(), skin.border, NOTE_RADIUS)
+}
+
+priv fn App.paint_editor(a: App, mut p: Paper, skin: Skin, i: u64, dx: f32) needs { Ink } {
+    // An editor is drawn where its view is: shift it, and put it back.
+    let e: view Editor = a.open[i].editor
+    let hover = if dx == 0.0 && i == a.here() { a.hover } else { Hover {} }
+    p.shift = dx
+    p.plane()
+    e.paint_under(mut p, skin)
+    e.paint(mut p, skin, hover)
+    a.paint_photos(mut p, i)
+    p.shift = 0.0
+}
+
+/// The note's pictures, those already uploaded.
+priv fn App.paint_photos(a: App, mut p: Paper, i: u64) {
+    let e: view Editor = a.open[i].editor
+    p.plane()
+    for line in 0..e.doc.lines.len() {
+        if e.doc.lines[line].image is .Some(box) && e.image_box(line) is .Some(at) {
+            if at.y > a.h || at.y + at.h < 0.0 { continue }
+            for photo in a.pictures {
+                if photo.path == box.path && photo.image is .Some(id) { p.picture(at, id, prefs.IMAGE_RADIUS) }
+            }
+        }
+    }
+}
+
+priv fn App.bar(a: App) -> Bar {
+    let e: view Editor = a.open[a.here()].editor
+    let title = notes.title_of(e.text())
+    let beating = a.bloody() && a.settings.blood.heartbeat && a.pane.heart.beating()
+    let pressed: Option<Target> = if a.carry is .Press { target } { .Some(target) } else { .None }
+    Bar {
+        title: if title.trim() == "" { "Untitled" } else { title }
+        pinned: a.is_pinned(a.current)
+        chrome: a.chrome.at
+        hover: a.hover.target
+        pressed
+        w: a.w
+        h: a.h
+        shown: a.settings.show_format_bar
+        open: a.fold.at
+        format: format_of(e.format())
+        menu: if a.panel == .Some(Win.Menu) { .Some(a.menu) } else { .None }
+        words: prefs.words_label(e.text().to_owned())
+        bpm: if beating { .Some(a.pane.heart.bpm.to_u32()) } else { .None }
+        phase: a.pane.heart.phase
+    }
+}
+
+/// The editor's format state as the bar's.
+pub fn format_of(f: buffer.FormatState) -> prefs.FormatState {
+    prefs.FormatState {
+        heading: f.heading
+        bold: f.bold
+        italic: f.italic
+        strike: f.strike
+        code: f.code
+        link: f.link
+        quote: f.quote
+        code_block: f.code_block
+        list: match f.list {
+            .Some(.Bullet) => .Some(prefs.ListStyle.Bullet)
+            .Some(.Numbered) => .Some(prefs.ListStyle.Numbered)
+            .Some(.Task) => .Some(prefs.ListStyle.Task)
+            .None => .None
+        }
+    }
+}
+
+pub fn App.tip_moving(a: App) -> bool { a.hover.target is .Some(_) && a.rested >= TIP_DELAY && a.rested < TIP_DELAY + TIP_FADE }
+
+priv fn App.paint_hint(a: App, mut p: Paper, skin: Skin) needs { Ink } {
+    if a.rested < TIP_DELAY || a.panel is .Some(_) { return }
+    let .Some(target) = a.hover.target else { return }
+    let .Some(tip) = tip_for(target, a.settings.show_format_bar, a.settings.format_bar_collapsed) else { return }
+    let .Some(at) = p.place_of(target) else { return }
+    paint_tip(mut p, skin, tip, at, a.w, a.h, std.f32.clamp((a.rested - TIP_DELAY) / TIP_FADE, 0.0, 1.0))
+}
+
+// ---- panels ------------------------------------------------------------------
+
+/// The size of the open panel.
+pub fn App.panel_size(a: App) -> (f32, f32) {
+    match a.panel {
+        .Some(.Actions) => (prefs.ACTIONS_WIDTH, a.picker.height)
+        .Some(.Browser) => (prefs.BROWSER_SIZE.0, a.picker.height)
+        .Some(.Menu) => a.menu.size()
+        _ => SETUP_SIZE
+    }
+}
+
+pub fn App.panel_radius(_a: App) -> f32 { 11.0 }
+
+/// Draws the open panel onto `a.sheet`.
+pub fn App.paint_panel(mut a: App) needs { Ink, std.sys.Clock } {
+    let p = std.mem.replace(mut a.sheet, Paper {})
+    a.paint_sheet(mut p)
+    a.sheet = p
+}
+
+priv fn App.paint_sheet(a: App, mut p: Paper) needs { Ink, std.sys.Clock } {
+    let skin = a.shown_skin()
+    let (w, h) = a.panel_size()
+    p.begin(w, h)
+    p.fill(ui.Rect.new(0.0, 0.0, w, h), if a.panel == .Some(Win.Settings) { skin.sheet_bg } else { skin.popover_bg })
+    let caret: f32 = if (a.blink / 0.53) % 2.0 < 1.0 { 1.0 } else { 0.0 }
+    match a.panel {
+        .Some(.Actions) => a.picker.paint(mut p, skin, w, a.list.placeholder(), prefs.ACTIONS_EMPTY_TEXT, caret, { mut p, row, at, on => a.paint_action(mut p, skin, row, at, on) })
+        .Some(.Browser) => {
+            let now = std.sys.Clock.wall()
+            a.picker.paint(mut p, skin, w, prefs.BROWSER_PLACEHOLDER, prefs.BROWSER_EMPTY_TEXT, caret, { mut p, row, at, on => a.paint_item(mut p, skin, row, at, on, now) })
+        }
+        .Some(.Menu) => paint_menu(mut p, skin, a.menu, format_of(a.open[a.here()].editor.format()), a.sheet_hover)
+        .Some(.Settings) => a.paint_setup(mut p, skin)
+        _ => {}
+    }
+    p.plane()
+    p.frame(ui.Rect.new(0.0, 0.0, w, h), ui.Color.clear(), skin.popover_border, a.panel_radius())
+}
+
+priv fn App.paint_action(a: App, mut p: Paper, skin: Skin, row: u64, at: ui.Rect, _on: bool) needs { Ink } {
+    let spec = prefs.ACTIONS[row]
+    let able = a.picker.can(row)
+    let ink = if able { skin.text } else { skin.text_disabled }
+    let dim = if able { skin.text_dim } else { skin.text_disabled }
+    p.icon(spec.shown_icon(a.list.state), at.x, at.y + (at.h - 16.0) / 2.0, 16.0, dim)
+    p.text(ui.Rect.new(at.x + 26.0, at.y, at.w - 26.0, at.h), spec.shown_label(a.list.state), prefs.POPOVER_TEXT, ink)
+    match spec.keystroke {
+        .Some(keys) => p.text(at, prefs.shortcut_label(keys), prefs.POPOVER_SHORTCUT_TEXT, dim, FACE_BODY, .Right)
+        .None => if spec.command is .OpenFormat { p.icon(.ChevronRight, at.x + at.w - 14.0, at.y + (at.h - 14.0) / 2.0, 14.0, dim) }
+    }
+}
+
+priv fn App.paint_item(a: App, mut p: Paper, skin: Skin, row: u64, at: ui.Rect, on: bool, now: std.time.Timestamp) needs { Ink } {
+    let item = a.items[row].clone()
+    let buttons: f32 = if on { 2.0 * prefs.TITLE_BUTTON + 8.0 } else { 0.0 }
+    let x = at.x
+    let line = ui.Rect.new(x, at.y + (at.h - 36.0) / 2.0, at.w - buttons, 19.0)
+    if item.pinned {
+        p.icon(.Pin, x, line.y + 3.5, 12.0, skin.text_dim)
+        x += 17.0
+    }
+    let title = elide(item.title, prefs.POPOVER_TEXT, FACE_BODY, line.w - (x - at.x) - 4.0)
+    // The letters the search found stand out.
+    let from: u64 = 0
+    for r in item.found {
+        if r.end > title.len() { break }
+        x = say_part(mut p, title[from..r.start], x, line, skin.text, FACE_BODY)
+        x = say_part(mut p, title[r.start..r.end], x, line, skin.accent, FACE_MEDIUM)
+        from = r.end
+    }
+    let _ = say_part(mut p, title[from..title.len()], x, line, skin.text, FACE_BODY)
+    let count = prefs.characters_label(item.characters)
+    let meta = ui.Rect.new(at.x, line.y + 19.0, line.w, 17.0)
+    if item.id == a.current {
+        p.fill(ui.Rect.new(meta.x, meta.y + 6.0, 5.0, 5.0), skin.accent, 2.5)
+        p.text(ui.Rect.new(meta.x + 10.0, meta.y, meta.w, meta.h), "Current • $count", prefs.POPOVER_SHORTCUT_TEXT, skin.text_dim)
+    } else {
+        p.text(meta, "${prefs.edited_label(item.modified, now)} • $count", prefs.POPOVER_SHORTCUT_TEXT, skin.text_dim)
+    }
+    if !on { return }
+    let bx = at.x + at.w - buttons + 8.0
+    for k in 0..2 {
+        let target: Target = if k == 0 { .PinRow { row } } else { .DeleteRow { row } }
+        let box = ui.Rect.new(bx, at.y + (at.h - prefs.TITLE_BUTTON) / 2.0, prefs.TITLE_BUTTON, prefs.TITLE_BUTTON)
+        if a.sheet_hover == .Some(target) { p.fill(box, skin.hover, prefs.TITLE_BUTTON_RADIUS) }
+        p.icon_in(if k == 1 { .Trash } else if item.pinned { .PinOff } else { .Pin }, box, prefs.TITLE_ICON, skin.title_icon)
+        p.hit(box, target)
+        bx += prefs.TITLE_BUTTON
+    }
+}
+
+priv fn say_part(mut p: Paper, text: str, x: f32, line: ui.Rect, ink: ui.Color, face: u8) -> f32 needs { Ink } {
+    if text.is_empty() { return x }
+    let w = text_width(text, prefs.POPOVER_TEXT, face)
+    p.text(ui.Rect.new(x, line.y, w + 20.0, line.h), text, prefs.POPOVER_TEXT, ink, face)
+    x + w
+}

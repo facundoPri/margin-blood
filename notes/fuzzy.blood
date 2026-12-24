@@ -22,11 +22,10 @@ priv const SNIPPET_LEAD: u64 = 20
 priv const UNREACHED: i64 = -4611686018427387904
 priv const NEWLINE: u32 = 10
 
-/// One note to search. Borrows its texts.
-@derive(Copy)
+/// One note to search.
 pub struct SearchItem {
-    pub title: view str
-    pub body: view str
+    pub title: str
+    pub body: str
 }
 
 @derive(Eq, Show)

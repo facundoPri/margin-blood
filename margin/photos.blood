@@ -1,0 +1,59 @@
+//! The pictures in the notes, and what comes from outside the app.
+
+namespace margin
+
+/// Pictures larger than this are kept smaller: sharp enough for any window.
+priv const PHOTO_SIDE: u32 = 2048
+
+pub fn App.knows_photo(a: App, path: str) -> bool {
+    for p in a.pictures {
+        if p.path == path { return true }
+    }
+    false
+}
+
+/// Reads the picture `path` of the notes folder. One that cannot be read is
+/// remembered too, and its line stays text.
+pub fn App.load_photo(mut a: App, path: str) needs { std.sys.Fs } {
+    let photo = Photo { path: path.clone(), size: buffer.Pixels { width: 0, height: 0 } }
+    if a.store.resolve_asset(path) is .Some(file) {
+        let bytes: Option<Vec<u8>> = try std.sys.Fs.read(file)
+        if bytes is .Some(b) {
+            let read: Option<image.Image> = try image.decode(b, image.Caps.default())
+            if move read is .Some(img) {
+                photo.size = buffer.Pixels { width: img.w, height: img.h }
+                let small = shrunk(img)
+                photo.w = small.w
+                photo.h = small.h
+                photo.rgba = small.pixels
+            }
+        }
+    }
+    if photo.w > 0 {
+        for i in 0..a.open.len() {
+            a.open[i].editor.pictures.insert(path.clone(), photo.size)
+            a.open[i].editor.touch()
+        }
+    }
+    a.pictures.push(photo)
+}
+
+priv fn shrunk(move img: image.Image) -> image.Image {
+    let most = std.num.max(img.w, img.h)
+    if most <= PHOTO_SIDE { return img }
+    let k = PHOTO_SIDE.to_f64() / most.to_f64()
+    let w = std.num.max((img.w.to_f64() * k).to_u32(), 1)
+    let h = std.num.max((img.h.to_f64() * k).to_u32(), 1)
+    let small: Option<image.Image> = try image.resize(img, w, h)
+    small ?? img
+}
+
+pub fn App.use_rates(mut a: App, rates: prefs.Rates) {
+    let of: Option<calc.Rates> = try calc.Rates.from_cache_json(rates.to_json())
+    if of is .Some(known) {
+        a.calc = calc.Calculator.new(known)
+        for i in 0..a.open.len() { a.open[i].editor.evaluate(a.calc) }
+    }
+}
+
+pub fn App.folder_chosen(mut _a: App, _path: str) {}
