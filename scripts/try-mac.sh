@@ -30,12 +30,37 @@ sleep 1
 say 'keystroke "2400 * 3"'
 sleep 1
 say 'key code 36'
-say 'keystroke "b" using {command down, shift down}'
+say 'keystroke "100 - 950"'
+say 'key code 36'
+line="The quick brown fox jumps over the lazy dog, 0123456789 times."
+say "keystroke \"$line\""
+say 'key code 36'
+say "keystroke \"$line\""
+say 'keystroke "s" using {command down, control down}'
 sleep 1
-say 'keystroke "blood in the real window"'
+shot blood
 sleep 2
 shot typed
 check "what is typed is saved" note_has "2400 * 3"
+check "and all of it" test "$(cat "$home"/notes/*.md | grep -cxF "$line")" = 2
+tail -n 5 "$home"/notes/*.md
+
+osascript -e 'set the clipboard to (read (POSIX file "'"$PWD"'/docs/screenshots/gauze.png") as «class PNGf»)'
+say 'key code 36'
+say 'keystroke "v" using command down'
+sleep 2
+shot pasted
+check "a picture can be pasted" sh -c "find '$home' -name '*.png' | grep -q ."
+
+say 'keystroke "k" using command down'
+sleep 1
+say 'keystroke "image"'
+sleep 1
+say 'key code 36'
+sleep 3
+shot dialog
+say 'key code 53'
+sleep 1
 
 shown=$(windows)
 say 'keystroke "n" using {command down, control down}'

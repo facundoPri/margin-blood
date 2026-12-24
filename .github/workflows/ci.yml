@@ -80,7 +80,7 @@ jobs:
       - name: Print the pictures
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: |
-          for p in real typed hidden shown panel menu note settings; do
+          for p in blood typed pasted dialog menu note; do
             [ -f "docs/screenshots/$p.png" ] || continue
             sips -s format jpeg -s formatOptions 60 -Z 1100 "docs/screenshots/$p.png" --out "$RUNNER_TEMP/$p.jpg" > /dev/null
             echo "picture $p $(base64 -i "$RUNNER_TEMP/$p.jpg" | tr -d '\n')"

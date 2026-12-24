@@ -6,7 +6,7 @@
 [Margin](https://github.com/facundoPri/margin) rewritten from scratch in [Blood](https://github.com/anomalyco/blood). Notes are still plain `.md` files, lines that are calculations still get their answer in the margin, and **⌃⌘N** still brings the window up over anything. What is new is that things move, and that the page is made of glass with blood on it.
 
 ## Blood mode
-A fluid simulation on the GPU covers the note: a thin film of blood that has thickness, runs down, clings to the letters, pools on their edges, dries and darkens. It is one set of compute shaders ([gore.wgsl](gore/native/gore.wgsl)), run by Metal on macOS and by wgpu on Linux.
+A fluid simulation on the GPU covers the note: a thin film of blood that has thickness, runs down, clings to the letters, pools on their edges, dries and darkens. It is one set of compute shaders ([gore.wgsl](gore/native/gore.wgsl)), run by [Metal, called from Blood](gore/metal.blood), on macOS, and by wgpu on Linux.
 
 - **Cut text** with ⌘X and it opens along the cut. Copy a result and it pops.
 - **Losses bleed.** A negative result drips for a while when it appears.
@@ -68,9 +68,12 @@ scripts/bundle.sh                              # dist/Margin Blood.app
 | `buffer` | Text editing: caret, selection, undo, lists |
 | `notes` | The note store, search, pictures |
 | `prefs` | Settings, themes, keymap, commands |
+| `cocoa` | Objective-C objects as Blood values |
 | `gore` | The blood: simulation and drawing |
 | `desk` | What Blood's `ui` does not cover on macOS: menu bar, global shortcut, dialogs, drops |
 | `margin` | The app |
+
+The app has no C or Objective-C of its own on macOS: Metal, AppKit and Carbon are called from Blood. Blood's `ui` brings its own Objective-C, and on Linux the simulation goes through [a C file](gore/native/gore_wgpu.c), because wgpu is a C library.
 
 ## License and credits
 [MIT](LICENSE). Icons from [Lucide](https://lucide.dev) ([ISC](assets/icons/LICENSE)). Rates from [frankfurter.dev](https://frankfurter.dev). No blood was harmed.
