@@ -29,7 +29,7 @@ jobs:
           persist-credentials: false
       - run: sudo scripts/setup-linux.sh
       - run: |
-          curl -fsSL -o "$RUNNER_TEMP/install.sh" "$BLOOD_INSTALLER"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" "$BLOOD_INSTALLER"
           sh "$RUNNER_TEMP/install.sh" --version 0.0.21
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg fetch
@@ -55,7 +55,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          curl -fsSL -o "$RUNNER_TEMP/install.sh" "$BLOOD_INSTALLER"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" "$BLOOD_INSTALLER"
           sh "$RUNNER_TEMP/install.sh" --version 0.0.21
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg fetch

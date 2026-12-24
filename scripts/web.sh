@@ -7,7 +7,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 out=site/src/margin.wasm
-sources=$(git ls-files web calc markdown gore | grep -v '_tests\.blood$' | LC_ALL=C sort |
+sources=$(git ls-files web calc markdown buffer gore | grep -v '_tests\.blood$' | LC_ALL=C sort |
   while read -r file; do printf '%s ' "$file"; git hash-object "$file"; done | git hash-object --stdin)
 if [ "${1:-}" = --check ]; then
   [ "$sources" = "$(cat "$out.sources")" ] || { echo "$out is stale: run scripts/web.sh"; exit 1; }
