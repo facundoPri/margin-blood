@@ -32,11 +32,12 @@ priv fn lex(src: str) -> Option<Vec<Token>> {
     let out: Vec<Token> = []
     let at: u64 = 0
     while at < src.len() {
-        let d = std.text.decode_char(src, at)
-        if std.text.is_whitespace(d.c) {
-            at += d.len
+        let space = space_len(src, at)
+        if space > 0 {
+            at += space
             continue
         }
+        let d = std.text.decode_char(src, at)
         let tok: Tok = .Word
         let end = at + d.len
         if digit_at(src, at) || (d.c == '.' && digit_at(src, end)) {
@@ -62,8 +63,14 @@ priv fn lex(src: str) -> Option<Vec<Token>> {
 priv fn word_end(src: str, start: u64) -> u64 {
     let at = start
     while at < src.len() {
+        let b = src.byte(at)
+        if std.text.is_ascii_alnum(b) || b == '_' {
+            at += 1
+            continue
+        }
+        if b < 128 { break }
         let d = std.text.decode_char(src, at)
-        if !std.text.is_alphanumeric(d.c) && d.c != '_' { break }
+        if !std.text.is_alphanumeric(d.c) { break }
         at += d.len
     }
     at
@@ -89,14 +96,33 @@ priv fn symbol(c: str) -> Option<Tok> {
     .Some(tok)
 }
 
-/// Full lower-casing, one character at a time.
+/// Full lower-casing.
 priv fn lower_str(s: str) -> str {
     let out: str = ""
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 128 {
+            out.push(s[from..i])
+            push_lower(mut out, s[i..])
+            return out
+        }
+        if std.text.is_ascii_upper(b) {
+            out.push(s[from..i])
+            out.push_ascii(std.text.Ascii(b + 32))
+            from = i + 1
+        }
+    }
+    out.push(s[from..])
+    out
+}
+
+/// One character at a time.
+priv fn push_lower(mut out: str, s: str) {
     for c in s.chars() {
         // `İ` is the one letter whose lower case is two characters.
         if c == 0x130 { out.push("i̇") } else { out.push_char(std.text.lower_char(std.text.Char(c))) }
     }
-    out
 }
 
 /// Parses a numeric literal at `start`: `42`, `1,000,000`, `1_000`, `.5`, `1.5e3`, `0x1F`,
@@ -105,48 +131,43 @@ priv fn number(src: str, start: u64) -> Option<(f64, u64)> {
     let radix = radix_prefix(src, start)
     if radix != 0 && digit_value(src, start + 2, radix) is .Some(_) { return radix_number(src, start + 2, radix) }
 
-    let s: str = ""
     let i = start
     let group: u64 = 0
     let grouped = false
+    // Written with separators, which are not part of the number.
+    let spaced = false
     while i < src.len() {
         let c = src.byte(i)
         if std.text.is_ascii_digit(c) {
-            s.push(src[i..i + 1])
             group += 1
         } else if c == ',' && thousands_comma(src, i) && (if grouped { group == 3 } else { group >= 1 && group <= 3 }) {
             grouped = true
             group = 0
-        } else if !(c == '_' && i > start && digit_at(src, i - 1) && digit_at(src, i + 1)) {
+            spaced = true
+        } else if c == '_' && i > start && digit_at(src, i - 1) && digit_at(src, i + 1) {
+            spaced = true
+        } else {
             break
         }
         i += 1
     }
     if byte_is(src, i, '.') && digit_at(src, i + 1) {
-        s.push(if s.is_empty() { "0." } else { "." })
         i += 1
-        while i < src.len() {
-            let c = src.byte(i)
-            if std.text.is_ascii_digit(c) {
-                s.push(src[i..i + 1])
-            } else if !(c == '_' && digit_at(src, i - 1) && digit_at(src, i + 1)) {
-                break
-            }
+        while digit_at(src, i) || (byte_is(src, i, '_') && digit_at(src, i - 1) && digit_at(src, i + 1)) {
+            if src.byte(i) == '_' { spaced = true }
             i += 1
         }
     }
     if byte_is(src, i, 'e') || byte_is(src, i, 'E') {
         let sign: u64 = if byte_is(src, i + 1, '+') || byte_is(src, i + 1, '-') { 1 } else { 0 }
         if digit_at(src, i + 1 + sign) {
-            s.push(if byte_is(src, i + 1, '-') { "e-" } else { "e" })
             i += 1 + sign
-            while digit_at(src, i) {
-                s.push(src[i..i + 1])
-                i += 1
-            }
+            while digit_at(src, i) { i += 1 }
         }
     }
-    .Some(((try std.num.parse_f64(s)).ok()?, i))
+    let text = src[start..i].clone()
+    if spaced { text = text.replace(",", "").replace("_", "") }
+    .Some(((try std.num.parse_f64(text)).ok()?, i))
 }
 
 /// A `,` is a thousands separator only when exactly three digits follow.

@@ -11,49 +11,67 @@ priv fn is_operator_word(lower: str) -> bool {
     }
 }
 
-/// Offset of the first non-space character at or after `from`; Unicode spaces count.
+/// Bytes of the space at `at`, 0 when it is something else; Unicode spaces count.
+priv fn space_len(s: str, at: u64) -> u64 {
+    let b = s.byte(at)
+    if b < 128 { return if std.text.is_whitespace(std.text.Char(b.to_u32())) { 1 } else { 0 } }
+    let d = std.text.decode_char(s, at)
+    if std.text.is_whitespace(d.c) { d.len } else { 0 }
+}
+
+/// Offset of the first non-space character at or after `from`.
 priv fn skip_space(s: str, from: u64) -> u64 {
     let at = from
     while at < s.len() {
-        let d = std.text.decode_char(s, at)
-        if !std.text.is_whitespace(d.c) { break }
-        at += d.len
+        let n = space_len(s, at)
+        if n == 0 { break }
+        at += n
     }
     at
 }
 
-/// Removes `// comments` (at the start or after a space, so URLs stay intact) and `"quoted"`
-/// inline comments.
-priv fn strip_comments(text: str) -> str {
-    let end = comment_start(text)
+/// Whether a space, or the start of the text, comes right before `at`.
+priv fn after_space(s: str, at: u64) -> bool {
+    if at == 0 { return true }
+    let start = at - 1
+    while !s.is_char_boundary(start) { start -= 1 }
+    space_len(s, start) > 0
+}
+
+/// Where the `//` comment begins, or the end of `text`. It needs a space before it, so URLs stay
+/// intact.
+priv fn comment_start(text: str) -> u64 {
+    let b: [u8] = text
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find_byte(b, at, b.len(), '/')
+        if at + 1 >= b.len() { return b.len() }
+        if b[at + 1] == '/' && after_space(text, at) { return at }
+        at += 1
+    }
+}
+
+priv fn has_quotes(text: str) -> bool { text.contains("\"") || text.contains("“") || text.contains("”") }
+
+/// `text` with a space in place of each `"quoted"` comment.
+priv fn drop_quoted(text: str) -> str {
     let out: str = ""
     let quoted = false
+    let from: u64 = 0
     let at: u64 = 0
-    while at < end {
+    while at < text.len() {
         let next = at + std.text.decode_char(text, at).len
         let c: view str = text[at..next]
         if c == "\"" || c == "“" || c == "”" {
-            quoted = !quoted
+            if !quoted { out.push(text[from..at]) }
             out.push(" ")
-        } else if !quoted {
-            out.push(c)
+            quoted = !quoted
+            from = next
         }
         at = next
     }
+    if !quoted { out.push(text[from..]) }
     out
-}
-
-/// Where the `//` comment begins, or the end of `text`.
-priv fn comment_start(text: str) -> u64 {
-    let after_space = true
-    let at: u64 = 0
-    while at < text.len() {
-        if after_space && byte_is(text, at, '/') && byte_is(text, at + 1, '/') { return at }
-        let d = std.text.decode_char(text, at)
-        after_space = std.text.is_whitespace(d.c)
-        at += d.len
-    }
-    at
 }
 
 /// Offset past a `Label:` prefix, or 0: letter-initial, colon followed by a space or the end.
@@ -61,31 +79,15 @@ priv fn comment_start(text: str) -> u64 {
 priv fn label_end(text: str) -> u64 {
     let start = skip_space(text, 0)
     if start == text.len() || !std.text.is_alphabetic(std.text.decode_char(text, start).c) { return 0 }
-    for i in start..text.len() {
-        if byte_is(text, i, '=') { return 0 }
-        if byte_is(text, i, ':') {
+    let b: [u8] = text
+    for i in start..b.len() {
+        if b[i] == '=' { return 0 }
+        if b[i] == ':' {
             let rest = i + 1
-            return if rest == text.len() || skip_space(text, rest) > rest { rest } else { 0 }
+            return if rest == b.len() || space_len(text, rest) > 0 { rest } else { 0 }
         }
     }
     0
-}
-
-/// A line's expression and, for `name = expr`, the name as lower-case words.
-priv struct Body {
-    name: Vec<str> = []
-    expr: str
-}
-
-/// Splits `text[from..]` at an assignment's `=`. `.None` when the line has an `=` but no valid variable name
-/// before it.
-priv fn body(text: str, from: u64) -> Option<Body> {
-    for i in from..text.len() {
-        if byte_is(text, i, '=') {
-            return .Some(Body { name: variable_name(text[from..i])?, expr: text[i + 1..].clone() })
-        }
-    }
-    .Some(Body { expr: text[from..].clone() })
 }
 
 /// A variable name: letter-initial words of letters, digits and `_`, or all-digit words after

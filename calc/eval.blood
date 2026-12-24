@@ -20,14 +20,20 @@ priv fn evaluate_lines(rates: Rates, lines: [LineInput]) -> Vec<Option<LineResul
 }
 
 priv fn Document.line(mut doc: Document, rates: Rates, text: str) -> Option<LineResult> {
-    let stripped = strip_comments(text)
-    let parts = body(stripped, label_end(stripped))?
-    let toks = lex(parts.expr)?
+    let code: view str = text[..comment_start(text)]
+    let unquoted: str = if has_quotes(code) { drop_quoted(code) } else { "" }
+    let line: view str = if unquoted.is_empty() { code } else { unquoted }
+    let start = label_end(line)
+    // `name = expression`; an `=` after anything but a name makes the line prose.
+    let equals = std.bytes.find_byte(line, start, line.len(), '=')
+    let assigned = equals < line.len()
+    let name: Vec<str> = if assigned { variable_name(line[start..equals])? } else { [] }
+    let toks = lex(if assigned { line[equals + 1..] } else { line[start..] })?
     let out = evaluate_line(Ctx { toks, rates, vars: doc.vars, block: doc.block, prev: doc.prev })?
     let result = line_result(out.value, out.format)?
 
     if !out.aggregate && out.value is .Qty(_) { doc.block.push(out.value.clone()) }
-    if !parts.name.is_empty() { doc.assign(parts.name, out.value) }
+    if assigned { doc.assign(name, out.value) }
     doc.prev = .Some(out.value.clone())
     .Some(result)
 }

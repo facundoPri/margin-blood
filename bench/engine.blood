@@ -50,6 +50,15 @@ fn marks(infos: [markdown.LineInfo]) -> u64 {
 fn keystroke(text: str, c: calc.Calculator) -> u64 {
     let infos = markdown.parse_document(text)
     let blocks = markdown.code_blocks(infos)
+    let results = c.evaluate(inputs(text, infos))
+    let h = marks(infos) ^ blocks.len()
+    for i in 0..results.len() {
+        h = if results[i] is .Some(r) { fold(h, r.display) } else { h + 1 }
+    }
+    h
+}
+
+fn inputs(text: str, infos: [markdown.LineInfo]) -> Vec<calc.LineInput> {
     let lines: Vec<calc.LineInput> = []
     let i: u64 = 0
     for line in text.split("\n") {
@@ -62,12 +71,17 @@ fn keystroke(text: str, c: calc.Calculator) -> u64 {
         lines.push(calc.LineInput { text: content, kind })
         i += 1
     }
-    let results = c.evaluate(lines)
-    let h = marks(infos) ^ blocks.len()
-    for i in 0..results.len() {
-        h = if results[i] is .Some(r) { fold(h, r.display) } else { h + 1 }
+    lines
+}
+
+/// One line for each of the note's: what the margin shows and what a click copies.
+fn answers(note: str, c: calc.Calculator) needs { std.sys.Stdio } {
+    let out: str = ""
+    for r in c.evaluate(inputs(note, markdown.parse_document(note))) {
+        if r is .Some(r) { out.push("${r.display}\t${r.copy}") }
+        out.push("\n")
     }
-    h
+    std.sys.Stdio.write_out(out) ?? ()
 }
 
 @overflow(wrap)
@@ -86,9 +100,13 @@ pub fn main() needs { std.os.Libc } {
     provide { std.sys.Host } {
         let args = std.os.args()
         let note = std.sys.Fs.read_text(args[0]) ?? ""
+        let c = calc.Calculator.new(calc.Rates.fallback())
+        if args.len() > 1 && args[1] == "answers" {
+            answers(note, c)
+            return
+        }
         let long = note.clone()
         for _ in 1..40u64 { long = "${long}\n${note}" }
-        let c = calc.Calculator.new(calc.Rates.fallback())
         time("keystroke", { => keystroke(note, c) })
         time("keystroke-long", { => keystroke(long, c) })
         time("markdown-long", { => marks(markdown.parse_document(long)) })

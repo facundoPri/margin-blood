@@ -22,7 +22,10 @@ priv const SMALL: f64 = 1e-4
 
 priv fn line_result(x: Value, format: Format) -> Option<LineResult> {
     let shown = display(x, format, true)?
-    let copy = display(x, format, false)?.replace(",", "")
+    // Only a measure is shorter in the margin than on the clipboard.
+    let measure = format == .Normal && x is .Qty(q) && !q.unit.is_none() && q.unit.currency() is .None
+    let copy = if measure { display(x, format, false)? } else { shown.clone() }
+    if copy.contains(",") { copy = copy.replace(",", "") }
     let v = match x {
         .Qty(q) => q.v
         .Pct(p) => p
@@ -64,7 +67,12 @@ priv fn round_sig(v: f64) -> f64 { round_keeping(v, 0) }
 /// Like [[round_sig]], also keeping `decimals` digits after the point.
 priv fn round_keeping(v: f64, decimals: i32) -> f64 {
     if v == 0.0 || !v.is_finite() { return v }
-    let digits = std.num.clamp(v.abs().log10().floor().to_i32() + 1 + decimals, 10, 15)
+    // Whole numbers this small have no digit to drop.
+    if v.abs() < LARGE && v.fract() == 0.0 { return v }
+    let exp = v.abs().log10().floor().to_i32()
+    let digits = std.num.clamp(exp + 1 + decimals, 10, 15)
+    let places = digits - 1 - exp
+    if places >= 0 && places <= 18 { return std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(v, places.to_u64())) ?? v }
     let s = Sci.of(v, digits.to_i64() - 1)
     std.num.parse_f64("${s.mantissa}e${s.exp}") ?? v
 }
@@ -142,12 +150,18 @@ priv fn sci(v: f64) -> str {
 
 /// Inserts `,` every three integer digits.
 priv fn group(s: str) -> str {
-    let int_end = s.find(".") ?? s.len()
-    let out: str = ""
-    for i in 0..s.len() {
-        if i > 0 && i < int_end && (int_end - i) % 3 == 0 && s.byte(i - 1) != '-' { out.push(",") }
-        out.push(s[i..i + 1])
+    let int_end = std.bytes.find_byte(s, 0, s.len(), '.')
+    let first: u64 = if byte_is(s, 0, '-') { 1 } else { 0 }
+    let at = first + (int_end - first) % 3
+    if at == first { at += 3 }
+    if at >= int_end { return s.clone() }
+    let out = s[..at].clone()
+    while at < int_end {
+        out.push(",")
+        out.push(s[at..at + 3])
+        at += 3
     }
+    out.push(s[int_end..])
     out
 }
 

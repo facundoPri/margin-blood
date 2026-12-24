@@ -73,8 +73,20 @@ fn keystroke(text: &str, calc: &Calculator) -> u64 {
     })
 }
 
+/// One line for each of the note's: what the margin shows and what a click copies.
+fn answers(note: &str) {
+    let infos = parse_document(note);
+    let inputs: Vec<LineInput<'_>> = note.split('\n').zip(&infos).map(|(l, i)| calc_input(l, i)).collect();
+    for r in Calculator::new(Rates::fallback()).evaluate(&inputs) {
+        println!("{}", r.map_or(String::new(), |r| format!("{}\t{}", r.display, r.copy)));
+    }
+}
+
 fn main() {
     let note = std::fs::read_to_string(std::env::args().nth(1).expect("the note")).expect("readable");
+    if std::env::args().nth(2).is_some_and(|a| a == "answers") {
+        return answers(&note);
+    }
     let long = vec![note.as_str(); 40].join("\n");
     let calc = Calculator::new(Rates::fallback());
     time("keystroke", || keystroke(black_box(&note), &calc));

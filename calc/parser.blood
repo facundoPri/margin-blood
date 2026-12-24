@@ -74,11 +74,11 @@ priv fn Ctx.word_is(c: Ctx, i: u64, w: str) -> bool {
 /// Evaluates one line's tokens.
 priv fn evaluate_line(c: Ctx) -> Option<Outcome> {
     let n = c.toks.len()
-    let depths = depths(c.toks)
 
     // `p% of what is x`
+    let depth: i64 = 0
     for i in 0..n {
-        if depths[i] == 0 && c.word_is(i, "of") && c.word_is(i + 1, "what") && c.word_is(i + 2, "is") {
+        if at_depth(c.toks[i], mut depth) == 0 && c.word_is(i, "of") && c.word_is(i + 1, "what") && c.word_is(i + 2, "is") {
             let pct = full(c, 0, i)?
             let whole = full(c, i + 3, n)?
             let .Pct(p) = pct.value else { return .None }
@@ -89,9 +89,10 @@ priv fn evaluate_line(c: Ctx) -> Option<Outcome> {
     }
 
     // `expr in target`: the first keyword whose right side is a whole target.
-    for i in 1..n {
+    depth = 0
+    for i in 0..n {
         let is_in = c.word_is(i, "in")
-        if depths[i] != 0 || !(is_in || c.word_is(i, "to") || c.word_is(i, "as") || c.word_is(i, "into")) { continue }
+        if at_depth(c.toks[i], mut depth) != 0 || i == 0 || !(is_in || c.word_is(i, "to") || c.word_is(i, "as") || c.word_is(i, "into")) { continue }
         let .Some(target) = parse_target(c, i + 1) else { continue }
         let .Some(left) = full(c, 0, i) else { continue }
         return convert_to(left, target, is_in)
@@ -137,17 +138,12 @@ priv fn outcome(value: Value, format: Format, flags: Flags) -> Option<Outcome> {
     if flags.has_value { .Some(Outcome { value: value.clone(), format, aggregate: flags.aggregate }) } else { .None }
 }
 
-/// The parenthesis depth of each token.
-priv fn depths(toks: Vec<Token>) -> Vec<i64> {
-    let out: Vec<i64> = []
-    let depth: i64 = 0
-    for t in toks {
-        let before = depth
-        if t.tok == .LParen { depth += 1 }
-        if t.tok == .RParen { depth -= 1 }
-        out.push(std.num.min<i64>(before, depth))
-    }
-    out
+/// How many parentheses `t` is inside of, its own not counted, given the `depth` before it.
+priv fn at_depth(t: Token, mut depth: i64) -> i64 {
+    let before = depth
+    if t.tok == .LParen { depth += 1 }
+    if t.tok == .RParen { depth -= 1 }
+    std.num.min<i64>(before, depth)
 }
 
 /// Parses all of `toks[start..end]` as one expression.
