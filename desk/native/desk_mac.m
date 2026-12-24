@@ -9,7 +9,7 @@
 #include <unistd.h>
 
 // pkg/ui/mac/shell_mac.m
-extern void *blood_mac_nswindow(uint64_t host);
+__attribute__((weak)) extern void *blood_mac_nswindow(uint64_t host);
 
 static NSMutableArray<NSData *> *g_events;
 static int g_pipe[2] = {-1, -1};

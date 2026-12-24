@@ -254,6 +254,8 @@ priv fn Stage.glaze(s: Stage, host: u64, radius: f32) needs { ui.WindowHost } {
             knobs.tint_rgb = (byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b)
         }
     }
+    // Glass too thin to see still takes the window's own square backing away.
+    if !t.glass() { knobs.glass_opacity = 0.003 }
     knobs.corner_radius = radius
     knobs.appearance = if s.app.skin.dark { .Dark } else { .Light }
     let _ = ui.WindowHost.set_glass(host, [knobs])

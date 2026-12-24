@@ -13,6 +13,9 @@ pub const FACE_DIGITS: u8 = 16
 pub const FACE_ITALIC: u8 = 17
 pub const FACE_BOLD_ITALIC: u8 = 18
 
+/// The face `ui` knows `face` by. On macOS it has one for digits; elsewhere [[set_faces]] adds it.
+pub fn drawn_face(face: u8) -> u8 { if face == FACE_DIGITS && !std.os.linux() { 6 } else { face } }
+
 /// How tall a face stands, in points from the baseline.
 @derive(Copy, Eq, Show)
 pub struct Stance {
@@ -34,15 +37,15 @@ pub layer Ink.Window(host: u64): Ink needs { ui.WindowHost } {
         for _ in 0..at.len { out.push(0.0) }
         if at.len == 0 || text.len() == 0 { return }
         let bytes = std.bytes.of_str(text)
-        if ui.WindowHost.field_offsets(host, bytes, size, face.to_u64(), at, mut out) > 0 { return }
+        if ui.WindowHost.field_offsets(host, bytes, size, drawn_face(face).to_u64(), at, mut out) > 0 { return }
         // On Linux `ui` only measures whole strings.
         for i in 0..at.len {
-            if at[i] > 0 { out[i] = ui.WindowHost.measure_text(host, bytes[0..at[i]], size, face.to_u64(), []) }
+            if at[i] > 0 { out[i] = ui.WindowHost.measure_text(host, bytes[0..at[i]], size, drawn_face(face).to_u64(), []) }
         }
     }
     fn stance(size: f32, face: u8) -> Stance {
         let m: [f32; 4] = [0.0; 4]
-        if ui.WindowHost.font_metrics(host, size, face.to_u64(), mut m) < 4 {
+        if ui.WindowHost.font_metrics(host, size, drawn_face(face).to_u64(), mut m) < 4 {
             return Stance { ascent: size * 0.95, descent: size * 0.24, cap: size * 0.7 }
         }
         Stance { ascent: m[0], descent: m[1], cap: m[3] }

@@ -241,7 +241,7 @@ priv fn Paper.marks<Msg>(p: Paper, mut v: ui.View<Msg>, i: u64, dx: f32, dy: f32
     let plane = p.planes[i]
     for r in plane.rects { let _ = v.paint_rect(ui.PaintRect { at: moved(r.at, dx, dy), ..r }) }
     for t in plane.texts {
-        let font = ui.Font.aligned(t.size, t.face, t.align)
+        let font = ui.Font.aligned(t.size, drawn_face(t.face), t.align)
         let text = p.letters[t.from..t.to]
         let _ = v.paint_text(text, ui.PaintText { at: moved(t.at, dx, dy), color: t.color, font })
     }

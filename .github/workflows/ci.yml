@@ -61,8 +61,16 @@ jobs:
       - run: blood check
       - run: scripts/bundle.sh
         id: bundle
+      # Zipped by GitHub, so what it holds is the zip that keeps the signature.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: matrix.os == 'macos-26'
+        with:
+          name: Margin-Blood
+          path: dist/*.zip
+          if-no-files-found: error
       - run: blood test
       - name: Play the scripts without a screen
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: |
           app="dist/Margin Blood.app/Contents/MacOS/margin-blood"
           for cue in note clean; do MARGIN_HOME="$RUNNER_TEMP/$cue" "$app" --stage "scripts/cues/$cue.cue"; done
@@ -85,7 +93,5 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: ${{ matrix.os }}
-          path: |
-            docs/screenshots/
-            dist/*.zip
+          name: pictures-${{ matrix.os }}
+          path: docs/screenshots/

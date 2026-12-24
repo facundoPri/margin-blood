@@ -121,9 +121,9 @@ fn set_faces(mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
         r.font(FACE_ITALIC, "Inter:italic", 0)
         r.font(FACE_BOLD_ITALIC, "Inter:italic", 3)
     } else {
-        r.font(FACE_DIGITS, "/System/Library/Fonts/SFNS.ttf", 0)
-        r.font(FACE_ITALIC, "/System/Library/Fonts/SFNSItalic.ttf", 0)
-        r.font(FACE_BOLD_ITALIC, "/System/Library/Fonts/SFNSItalic.ttf", 3)
+        // The system's own italic has no name to ask for, and its file opens at its thinnest.
+        r.font(FACE_ITALIC, "HelveticaNeue-Italic", 0)
+        r.font(FACE_BOLD_ITALIC, "HelveticaNeue-BoldItalic", 3)
     }
 }
 
