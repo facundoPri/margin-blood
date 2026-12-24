@@ -50,8 +50,11 @@ def cell(metric, variant):
     v = r["values"].get(variant)
     return f"{v['median']:.{r['places']}f} {r['unit']}".strip() if v else ""
 
-table = ["| | Margin (Rust) | Margin Blood, blood off | Margin Blood |", "| --- | ---: | ---: | ---: |"]
-table += [f"| {results[m]['label']} | {cell(m, 'rust')} | {cell(m, 'calm')} | {cell(m, 'blood')} |" for m, *_ in rows if m in results]
+# "tuned" is Margin's Rust with bench/engine/faster.patch; older runs lack it.
+columns = {"rust": "Margin (Rust)", "tuned": "The same, improved", "calm": "Margin Blood, blood off", "blood": "Margin Blood"}
+columns = {v: title for v, title in columns.items() if any(v in r["values"] for r in results.values())}
+table = [f"| | {' | '.join(columns.values())} |", "| ---" + " | ---:" * len(columns) + " |"]
+table += [f"| {results[m]['label']} | {' | '.join(cell(m, v) for v in columns)} |" for m, *_ in rows if m in results]
 readme = root / "bench/README.md"
 text = readme.read_text()
 new = re.sub(r"(<!-- benchmarks -->\n).*?(<!-- /benchmarks -->)", lambda m: m[1] + "\n".join(table) + "\n" + m[2], text, flags=re.S)
@@ -61,7 +64,7 @@ print("\n".join(table))
 # The picture in README.md: small charts, each with its own scale from zero.
 charts = [("start", "Launch to window"), ("rest-memory", "Memory, note open"), ("download", "Download"),
           ("key-cpu", "CPU per key typed"), ("keystroke", "Math of a note"), ("search", "Searching the notes")]
-names = {"rust": "Margin", "calm": "Blood, dry", "blood": "Blood"}
+names = {"rust": "Margin", "tuned": "Improved", "calm": "Blood, dry", "blood": "Blood"}
 
 def picture(ink, soft, axis, rust, blood):
     out = ['<svg xmlns="http://www.w3.org/2000/svg" width="880" height="330" viewBox="0 0 880 330" role="img" aria-label="Margin and Margin Blood, side by side; the numbers are in bench/README.md" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13">']
@@ -75,7 +78,7 @@ def picture(ink, soft, axis, rust, blood):
         for j, (v, n) in enumerate(values.items()):
             top, w = y + 26 + j * 26, max(n / most * 118, 4)
             out.append(f'<text x="{x}" y="{top + 13}" fill="{soft}">{names[v]}</text>'
-                       f'<path d="M{x + 72} {top}h{w - 4:.1f}a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-{w - 4:.1f}z" fill="{rust if v == "rust" else blood}"/>'
+                       f'<path d="M{x + 72} {top}h{w - 4:.1f}a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-{w - 4:.1f}z" fill="{rust if v in ("rust", "tuned") else blood}"/>'
                        f'<text x="{x + 80 + w:.1f}" y="{top + 13}" fill="{ink}">{cell(metric, v)}</text>')
         out.append(f'<path d="M{x + 71.5} {y + 22}v{len(values) * 26}" stroke="{axis}"/>')
     return "\n".join(out + ["</svg>"]) + "\n"

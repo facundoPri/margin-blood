@@ -1,0 +1,399 @@
+diff --git a/crates/margin-calc/src/currency.rs b/crates/margin-calc/src/currency.rs
+index 6a39707..a160eec 100644
+--- a/crates/margin-calc/src/currency.rs
++++ b/crates/margin-calc/src/currency.rs
+@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
+ 
+ use serde::{Deserialize, Serialize};
+ 
++use crate::lexer::lower;
+ use crate::units::Atom;
+ 
+ /// Exchange rates relative to `base` (units of currency per 1 base).
+@@ -90,7 +91,7 @@ pub(crate) fn atom(code: &str, rates: &Rates) -> Option<Atom> {
+ /// A currency written as a word: an ISO code (`usd`, `EUR`) or a name
+ /// (`dollars`, `euros`, `yen`).
+ pub(crate) fn word(word: &str, rates: &Rates) -> Option<Atom> {
+-    match word.to_lowercase().as_str() {
++    match &*lower(word) {
+         "dollar" | "dollars" => return atom("USD", rates),
+         "euro" | "euros" => return atom("EUR", rates),
+         "yen" => return atom("JPY", rates),
+diff --git a/crates/margin-calc/src/format.rs b/crates/margin-calc/src/format.rs
+index fbed5ff..bc0287d 100644
+--- a/crates/margin-calc/src/format.rs
++++ b/crates/margin-calc/src/format.rs
+@@ -34,7 +34,17 @@ const SMALL: f64 = 1e-4;
+ 
+ pub(crate) fn result(value: &Value, format: Format) -> Option<LineResult> {
+     let shown = display(value, format, true)?;
+-    let copy = display(value, format, false)?.replace(',', "");
++    // Only a measure is shown shorter than it is copied.
++    let shortened = format == Format::Normal
++        && matches!(value, Value::Qty(q) if !q.unit.is_none() && q.unit.currency().is_none());
++    let mut copy = if shortened {
++        display(value, format, false)?
++    } else {
++        shown.clone()
++    };
++    if copy.contains(',') {
++        copy.retain(|c| c != ',');
++    }
+     Some(LineResult {
+         display: shown,
+         copy,
+@@ -87,7 +97,8 @@ fn round_sig(v: f64) -> f64 {
+ 
+ /// Like [`round_sig`], also keeping `decimals` digits after the point.
+ fn round_keeping(v: f64, decimals: i32) -> f64 {
+-    if v == 0.0 || !v.is_finite() {
++    // Every digit of a whole number below `LARGE` is kept anyway.
++    if v.fract() == 0.0 && v.abs() < LARGE || !v.is_finite() {
+         return v;
+     }
+     let int_digits = v.abs().log10().floor() as i32 + 1;
+@@ -152,11 +163,11 @@ fn group(s: &str) -> String {
+         .map_or((rest, None), |(i, f)| (i, Some(f)));
+     let mut out = String::with_capacity(s.len() + int.len() / 3);
+     out.push_str(sign);
+-    for (i, c) in int.chars().enumerate() {
+-        if i > 0 && (int.len() - i) % 3 == 0 {
+-            out.push(',');
+-        }
+-        out.push(c);
++    let head = (int.len() + 2) % 3 + 1;
++    out.push_str(&int[..head.min(int.len())]);
++    for i in (head..int.len()).step_by(3) {
++        out.push(',');
++        out.push_str(&int[i..i + 3]);
+     }
+     if let Some(frac) = frac {
+         out.push('.');
+diff --git a/crates/margin-calc/src/lexer.rs b/crates/margin-calc/src/lexer.rs
+index 477d20f..9c7ecd0 100644
+--- a/crates/margin-calc/src/lexer.rs
++++ b/crates/margin-calc/src/lexer.rs
+@@ -1,5 +1,7 @@
+ //! Tokenizer: numbers, words and symbols with byte spans into the line.
+ 
++use std::borrow::Cow;
++
+ use crate::currency;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq)]
+@@ -31,6 +33,18 @@ pub(crate) struct Token {
+     pub end: usize,
+ }
+ 
++/// `text` in lower case, copied only when that differs.
++pub(crate) fn lower(text: &str) -> Cow<'_, str> {
++    if text
++        .bytes()
++        .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
++    {
++        Cow::Borrowed(text)
++    } else {
++        Cow::Owned(text.to_lowercase())
++    }
++}
++
+ impl Token {
+     pub fn text<'s>(&self, src: &'s str) -> &'s str {
+         &src[self.start..self.end]
+@@ -50,7 +64,7 @@ pub(crate) fn lex(src: &str) -> Option<Vec<Token>> {
+         let (tok, end) = if c.is_ascii_digit()
+             || (c == '.' && src[start + 1..].starts_with(|d: char| d.is_ascii_digit()))
+         {
+-            let (value, number_end) = number(src.as_bytes(), start)?;
++            let (value, number_end) = number(src, start)?;
+             while chars.next_if(|&(j, _)| j < number_end).is_some() {}
+             (Tok::Num(value), number_end)
+         } else if c.is_alphabetic() || c == '_' {
+@@ -92,7 +106,8 @@ pub(crate) fn lex(src: &str) -> Option<Vec<Token>> {
+ 
+ /// Parses a numeric literal at `start`: `42`, `1,000,000`, `1_000`, `.5`,
+ /// `1.5e3`, `0x1F`, `0b101`, `0o17`. Returns the value and the end offset.
+-fn number(b: &[u8], start: usize) -> Option<(f64, usize)> {
++fn number(src: &str, start: usize) -> Option<(f64, usize)> {
++    let b = src.as_bytes();
+     if b[start] == b'0' {
+         let radix = match b.get(start + 1) {
+             Some(b'x' | b'X') => 16,
+@@ -119,15 +134,15 @@ fn number(b: &[u8], start: usize) -> Option<(f64, usize)> {
+     }
+ 
+     let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+-    let mut s = String::new();
++    let mut separated = false;
+     let mut i = start;
+     let mut group = 0;
+     let mut grouped = false;
+     while let Some(&c) = b.get(i) {
+         if c.is_ascii_digit() {
+-            s.push(c as char);
+             group += 1;
+         } else if c == b'_' && i > start && digit(i - 1) && digit(i + 1) {
++            separated = true;
+         } else if c == b','
+             && (if grouped {
+                 group == 3
+@@ -140,6 +155,7 @@ fn number(b: &[u8], start: usize) -> Option<(f64, usize)> {
+             && !digit(i + 4)
+             && b.get(i + 4) != Some(&b'_')
+         {
++            separated = true;
+             grouped = true;
+             group = 0;
+         } else {
+@@ -148,12 +164,11 @@ fn number(b: &[u8], start: usize) -> Option<(f64, usize)> {
+         i += 1;
+     }
+     if b.get(i) == Some(&b'.') && digit(i + 1) {
+-        s.push('.');
+         i += 1;
+         while let Some(&c) = b.get(i) {
+-            if c.is_ascii_digit() {
+-                s.push(c as char);
+-            } else if !(c == b'_' && digit(i - 1) && digit(i + 1)) {
++            if c == b'_' && digit(i - 1) && digit(i + 1) {
++                separated = true;
++            } else if !c.is_ascii_digit() {
+                 break;
+             }
+             i += 1;
+@@ -162,18 +177,19 @@ fn number(b: &[u8], start: usize) -> Option<(f64, usize)> {
+     if matches!(b.get(i), Some(b'e' | b'E')) {
+         let sign = usize::from(matches!(b.get(i + 1), Some(b'+' | b'-')));
+         if digit(i + 1 + sign) {
+-            s.push('e');
+-            if sign == 1 {
+-                s.push(b[i + 1] as char);
+-            }
+             i += 1 + sign;
+             while digit(i) {
+-                s.push(b[i] as char);
+                 i += 1;
+             }
+         }
+     }
+-    Some((s.parse().ok()?, i))
++    let text = &src[start..i];
++    let value = if separated {
++        text.replace([',', '_'], "").parse()
++    } else {
++        text.parse()
++    };
++    Some((value.ok()?, i))
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/margin-calc/src/line.rs b/crates/margin-calc/src/line.rs
+index d9120ab..47e9a6e 100644
+--- a/crates/margin-calc/src/line.rs
++++ b/crates/margin-calc/src/line.rs
+@@ -2,6 +2,8 @@
+ 
+ use std::borrow::Cow;
+ 
++use crate::lexer::lower;
++
+ /// Words that can never be part of a variable name.
+ pub(crate) fn is_reserved(lower: &str) -> bool {
+     lower == "in" || is_operator_word(lower)
+@@ -111,11 +113,11 @@ fn name(text: &str) -> Option<Vec<String>> {
+         if !(wordlike || digits) {
+             return None;
+         }
+-        let lower = w.to_lowercase();
++        let lower = lower(w);
+         if is_reserved(&lower) {
+             return None;
+         }
+-        words.push(lower);
++        words.push(lower.into_owned());
+     }
+     (!words.is_empty()).then_some(words)
+ }
+diff --git a/crates/margin-calc/src/parser.rs b/crates/margin-calc/src/parser.rs
+index a322854..ecc851e 100644
+--- a/crates/margin-calc/src/parser.rs
++++ b/crates/margin-calc/src/parser.rs
+@@ -21,7 +21,7 @@ use crate::Rates;
+ use crate::currency;
+ use crate::format::Format;
+ use crate::functions;
+-use crate::lexer::{Tok, Token};
++use crate::lexer::{Tok, Token, lower};
+ use crate::line::is_operator_word;
+ use crate::units::{self, Atom, LENGTH_DIM, Unit};
+ use crate::value::{
+@@ -77,12 +77,14 @@ enum Target {
+ 
+ /// Evaluates one line's tokens.
+ pub(crate) fn evaluate(src: &str, toks: &[Token], ctx: &Ctx<'_>) -> Option<Outcome> {
+-    let depths = depths(toks);
+-    let top = |i: usize, w: &str| depths[i] == 0 && word_is(src, toks, i, w);
+-
+     // `p% of what is x`
++    let mut depth = 0;
+     for i in 0..toks.len().saturating_sub(2) {
+-        if top(i, "of") && word_is(src, toks, i + 1, "what") && word_is(src, toks, i + 2, "is") {
++        if at_depth(&toks[i], &mut depth) == 0
++            && word_is(src, toks, i, "of")
++            && word_is(src, toks, i + 1, "what")
++            && word_is(src, toks, i + 2, "is")
++        {
+             let (p, f1) = full(src, &toks[..i], ctx)?;
+             let (x, f2) = full(src, &toks[i + 3..], ctx)?;
+             let (Value::Pct(p), Value::Qty(x)) = (p, x) else {
+@@ -97,8 +99,14 @@ pub(crate) fn evaluate(src: &str, toks: &[Token], ctx: &Ctx<'_>) -> Option<Outco
+     }
+ 
+     // `expr in target`: the first keyword whose right side is a whole target.
+-    for i in 1..toks.len() {
+-        if !["in", "to", "as", "into"].iter().any(|w| top(i, w)) {
++    let mut depth = 0;
++    for i in 0..toks.len() {
++        if at_depth(&toks[i], &mut depth) != 0
++            || i == 0
++            || !["in", "to", "as", "into"]
++                .iter()
++                .any(|w| word_is(src, toks, i, w))
++        {
+             continue;
+         }
+         let Some((target, tflags)) = parse_target(src, &toks[i + 1..], ctx) else {
+@@ -164,19 +172,15 @@ fn outcome(value: Value, format: Format, flags: Flags) -> Option<Outcome> {
+     })
+ }
+ 
+-fn depths(toks: &[Token]) -> Vec<i32> {
+-    let mut depth = 0;
+-    toks.iter()
+-        .map(|t| {
+-            let d = depth;
+-            match t.tok {
+-                Tok::LParen => depth += 1,
+-                Tok::RParen => depth -= 1,
+-                _ => {}
+-            }
+-            d.min(depth)
+-        })
+-        .collect()
++/// How many parentheses `t` is in, given the `depth` before it, which it updates.
++fn at_depth(t: &Token, depth: &mut i32) -> i32 {
++    let before = *depth;
++    match t.tok {
++        Tok::LParen => *depth += 1,
++        Tok::RParen => *depth -= 1,
++        _ => {}
++    }
++    before.min(*depth)
+ }
+ 
+ fn word_is(src: &str, toks: &[Token], i: usize, w: &str) -> bool {
+@@ -195,7 +199,7 @@ fn parse_target(src: &str, toks: &[Token], ctx: &Ctx<'_>) -> Option<(Target, Fla
+     let first = toks.first()?;
+     if toks.len() == 1
+         && first.tok == Tok::Word
+-        && let Some(f) = Format::from_word(&first.text(src).to_lowercase())
++        && let Some(f) = Format::from_word(&lower(first.text(src)))
+     {
+         return Some((Target::Format(f), Flags::default()));
+     }
+@@ -276,7 +280,7 @@ impl<'s, 'c> Parser<'s, 'c> {
+     fn operand_start(&self, i: usize) -> bool {
+         match self.toks.get(i).map(|t| t.tok) {
+             Some(Tok::Num(_) | Tok::LParen | Tok::Currency(_)) => true,
+-            Some(Tok::Word) => !is_operator_word(&self.toks[i].text(self.src).to_lowercase()),
++            Some(Tok::Word) => !is_operator_word(&lower(self.toks[i].text(self.src))),
+             _ => false,
+         }
+     }
+@@ -403,7 +407,7 @@ impl<'s, 'c> Parser<'s, 'c> {
+             Tok::Plus | Tok::Minus | Tok::Star | Tok::Slash | Tok::Caret => true,
+             Tok::LParen | Tok::Comma => true,
+             Tok::Word => {
+-                let lower = prev.text(self.src).to_lowercase();
++                let lower = lower(prev.text(self.src));
+                 is_operator_word(&lower) || functions::is_function(&lower)
+             }
+             _ => false,
+@@ -497,7 +501,7 @@ impl<'s, 'c> Parser<'s, 'c> {
+             return Some(v);
+         }
+         let w = self.word_at(self.pos)?;
+-        let lower = w.to_lowercase();
++        let lower = lower(w);
+         if lower == "root" && self.peek_at(self.pos + 1) != Some(Tok::LParen) {
+             // `root 3 27`: the degree, then the radicand.
+             self.pos += 1;
+@@ -526,7 +530,7 @@ impl<'s, 'c> Parser<'s, 'c> {
+                 return functions::call(&lower, &[arg]);
+             }
+         }
+-        let constant = match lower.as_str() {
++        let constant = match &*lower {
+             "pi" | "π" => Some(std::f64::consts::PI),
+             "tau" | "τ" => Some(std::f64::consts::TAU),
+             _ if w == "e" => Some(std::f64::consts::E),
+@@ -537,7 +541,7 @@ impl<'s, 'c> Parser<'s, 'c> {
+             self.flags.has_value = true;
+             return Some(Value::num(c));
+         }
+-        let aggregate = match lower.as_str() {
++        let aggregate = match &*lower {
+             "prev" | "ans" => {
+                 self.pos += 1;
+                 self.flags.has_value = true;
+@@ -656,7 +660,7 @@ fn scale(word: &str) -> Option<f64> {
+         "M" => return Some(1e6),
+         _ => {}
+     }
+-    Some(match word.to_lowercase().as_str() {
++    Some(match &*lower(word) {
+         "thousand" => 1e3,
+         "million" | "mn" => 1e6,
+         "billion" | "bn" => 1e9,
+diff --git a/crates/margin-calc/src/units.rs b/crates/margin-calc/src/units.rs
+index 2c6883a..c2a19e3 100644
+--- a/crates/margin-calc/src/units.rs
++++ b/crates/margin-calc/src/units.rs
+@@ -1,6 +1,6 @@
+ //! Physical units: definitions, name lookup and compound units.
+ 
+-use crate::lexer::{Tok, Token};
++use crate::lexer::{Tok, Token, lower};
+ 
+ /// Exponents of the base dimensions, indexed by the `*_DIM` constants.
+ pub(crate) type Dim = [i8; 7];
+@@ -278,7 +278,7 @@ fn lookup_name(lower: &str) -> Option<&'static UnitDef> {
+ }
+ 
+ fn lookup_word(word: &str) -> Option<(&'static UnitDef, i8)> {
+-    lookup_symbol(word).or_else(|| lookup_name(&word.to_lowercase()).map(|d| (d, 1)))
++    lookup_symbol(word).or_else(|| lookup_name(&lower(word)).map(|d| (d, 1)))
+ }
+ 
+ /// Matches a unit phrase (`km`, `°C`, `sq ft`, `fl oz`, `nautical miles`)
+@@ -299,16 +299,16 @@ pub(crate) fn phrase(src: &str, toks: &[Token], i: usize) -> Option<(Unit, usize
+         Tok::Word => {
+             let w = word(0)?;
+             if let Some(next) = word(1) {
+-                let lower = w.to_lowercase();
+-                let next_lower = next.to_lowercase();
+-                match (lower.as_str(), next_lower.as_str()) {
++                let this = lower(w);
++                let following = lower(next);
++                match (&*this, &*following) {
+                     ("fl" | "fluid", "oz" | "ounce" | "ounces") => return def(&FLUID_OUNCE, 1, 2),
+                     ("nautical", "mile" | "miles") => return def(&NAUTICAL_MILE, 1, 2),
+                     ("sq" | "square" | "cubic" | "cu", _) => {
+                         if let Some((d, 1)) = lookup_word(next)
+                             && d.dim == LENGTH_DIM
+                         {
+-                            let pow = if matches!(lower.as_str(), "sq" | "square") {
++                            let pow = if matches!(&*this, "sq" | "square") {
+                                 2
+                             } else {
+                                 3

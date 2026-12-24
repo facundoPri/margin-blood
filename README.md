@@ -56,7 +56,9 @@ Shorter is better. Medians on one virtual M2 Pro, against the published Margin 0
 - **A quarter of the download**, 2.3 MB against 9.2 MB, and a clean build in 16 seconds instead of 94.
 - **With the blood off, about even**: it opens a little sooner, uses the same memory, and costs the same per key.
 - **The blood has a price**: 18 ms of CPU a key instead of 7, and some 15 MB more memory while the glass is in use.
-- **Rust is faster at the math**, by about 40%. Blood is faster at searching, and markdown is a tie. Both give the same answers: the benchmark fails if they don't.
+- **Rust was faster at the math**, by about 40%. Blood is faster at searching, and markdown is a tie. Both give the same answers: the benchmark fails if they don't.
+
+The picture is from before [a round of improvements](bench/IMPROVEMENTS.md). Those that are a better idea in any language were written for Margin's Rust too, and with them in both the math is a tie.
 
 [All the numbers, and how they were measured](bench/README.md).
 
