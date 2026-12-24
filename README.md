@@ -52,6 +52,7 @@ A first version. The logic has tests, and the app is drawn and checked without a
 You need [Blood](https://github.com/anomalyco/blood) 0.0.21, and on macOS 13 or later the Xcode Command Line Tools.
 
 ```sh
+blood pkg fetch                                # once: Blood's own packages
 blood test                                     # everything
 blood build margin -o margin-blood             # the program
 MARGIN_HOME=/tmp/margin ./margin-blood         # run it on a scratch folder

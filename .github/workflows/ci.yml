@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   # The installer checks the toolchain it downloads against the release's SHA256SUMS.
   BLOOD_INSTALLER: https://raw.githubusercontent.com/anomalyco/blood/37743b769c9addf5c6ed0357caede6d6e8979992/tools/install/install.sh
@@ -27,6 +31,7 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/install.sh" "$BLOOD_INSTALLER"
           sh "$RUNNER_TEMP/install.sh" --version 0.0.21
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
       - run: blood check
       - run: blood test
       - run: blood build margin -o margin-blood
@@ -52,15 +57,17 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/install.sh" "$BLOOD_INSTALLER"
           sh "$RUNNER_TEMP/install.sh" --version 0.0.21
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
       - run: blood check
       - run: scripts/bundle.sh
+        id: bundle
       - run: blood test
       - name: Play the scripts without a screen
         run: |
           app="dist/Margin Blood.app/Contents/MacOS/margin-blood"
           for cue in note clean; do MARGIN_HOME="$RUNNER_TEMP/$cue" "$app" --stage "scripts/cues/$cue.cue"; done
       - name: Open it for real
-        if: always()
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: |
           MARGIN_HOME="$RUNNER_TEMP/real" "dist/Margin Blood.app/Contents/MacOS/margin-blood" > "$RUNNER_TEMP/real.log" 2>&1 &
           pid=$!
