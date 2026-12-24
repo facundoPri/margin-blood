@@ -1,0 +1,12 @@
+/// `web`: the math engine, the markdown and the blood of the app, as WebAssembly for `site/`.
+Package {
+    name: "web"
+    caps: []
+    deps: [
+        Dep { name: "buffer" }
+        Dep { name: "calc" }
+        Dep { name: "gore", allow_ffi: true }
+        Dep { name: "markdown" }
+    ]
+    ffi: Ffi { symbols: ["web_*"] }
+}

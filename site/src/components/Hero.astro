@@ -1,0 +1,53 @@
+---
+import Download from './Download.astro';
+
+// What the note says before the engine is here, and all it says without scripts. The answers are
+// the engine's; `npm test` checks them.
+import { lines, note } from '../note';
+---
+<section class="hero hero--centred" data-enter aria-labelledby="headline">
+  <div class="wrap">
+    <div class="hero-text">
+      <div class="hero__c">
+        <h1 data-enter-whole id="headline">A scratchpad <span class="accent">that bleeds.</span></h1>
+        <p class="hero__lead">
+          Margin does the math beside your notes. This is Margin written again in{' '}
+          <a href="https://github.com/anomalyco/blood">Blood</a>, and it took the name literally.
+        </p>
+        <div class="btn-row"><Download /></div>
+        <p class="requirements">Free &nbsp;·&nbsp; Apple Silicon &nbsp;·&nbsp; macOS 13 or later</p>
+      </div>
+      <div class="hero__window">
+        <div class="note" role="group" aria-label="A note you can edit">
+          <div class="titlebar"><span class="note-title">Blood moon hike</span></div>
+          <div class="paper"><div class="sheet">
+            <div class="ink">
+              {lines.map(({ kind, checked, marker, text, answer }) => (
+                <div class={`line ${kind}${checked ? ' checked' : ''}`}>{
+                  kind === 't'
+                    ? <><span class="gone">- </span><span class="box">[ ]</span><span class="gone"> </span></>
+                    : marker && <span class="marker">{marker}</span>
+                }<span class="words-of">{text}</span>{answer && <span class={answer.startsWith('-') ? 'answer owed' : 'answer'}>{answer}</span>}</div>
+              ))}
+            </div>
+            <textarea hidden aria-label="Note" spellcheck="false" autocapitalize="off" autocomplete="off">{note}</textarea>
+          </div></div>
+          <div class="bar">
+            <canvas class="ecg" width="88" height="36" aria-hidden="true"></canvas>
+            <span class="bpm"></span>
+            <span class="words"></span>
+            <span class="why" role="status"></span>
+            <button type="button" class="splatter" hidden>Splatter</button>
+            <button type="button" class="wipe" hidden>Wipe</button>
+            <button type="button" class="mode" hidden aria-pressed="true" aria-label="Blood Mode" title="Blood Mode">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2c3.4 4 5.8 7.2 5.8 10.6a5.8 5.8 0 0 1-11.6 0c0-3.4 2.4-6.6 5.8-10.6Z"/></svg>
+            </button>
+          </div>
+          <div class="feedback" role="status"></div>
+        </div>
+        <p class="try">Type in it. Losing money hurts, ticking a task cuts, and the page takes a punch.</p>
+      </div>
+    </div>
+  </div>
+  <canvas class="glass" aria-hidden="true"></canvas>
+</section>

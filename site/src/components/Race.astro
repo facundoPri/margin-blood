@@ -1,0 +1,64 @@
+---
+import results from '../../../bench/results.json';
+import { config } from '../config';
+
+type Value = { median: number; low: number; high: number; n: number };
+type Result = { label: string; unit: string; places: number; values: Record<string, Value> };
+const all = results as Record<string, Result>;
+const names: Record<string, string> = { rust: 'Margin', calm: 'Blood, dry', blood: 'Blood' };
+
+const show = (r: Result, v: number) => `${v.toFixed(r.places)} ${r.unit}`.trim();
+const charts = [
+  ['start', 'From launch to a window'],
+  ['rest-memory', 'Memory with a note open'],
+  ['key-cpu', 'CPU time for each key you type'],
+  ['download', 'Size of the download'],
+  ['keystroke', 'Doing a note’s math again'],
+  ['search', 'Searching the notes'],
+].filter(([key]) => all[key]).map(([key, title]) => {
+  const result = all[key];
+  const most = Math.max(...Object.values(result.values).map((v) => v.median));
+  const bars = Object.keys(names).filter((v) => result.values[v]).map((variant) => ({
+    variant, share: (result.values[variant].median / most) * 100, ...result.values[variant],
+  }));
+  return { title, result, bars };
+});
+---
+<section class="race" id="race" aria-labelledby="race-title">
+  <div class="wrap">
+    <div class="race-head">
+      <h2 id="race-title">Rust or Blood</h2>
+      <p>The same note, the same Mac, one app after the other. Shorter is better. “Dry” is Margin Blood with Blood Mode off.</p>
+    </div>
+    <ul class="key" aria-hidden="true"><li class="rust">Margin, in Rust</li><li class="blood">Margin Blood, in Blood</li></ul>
+    <div class="charts">
+      {charts.map(({ title, result, bars }) => (
+        <figure>
+          <figcaption>{title}</figcaption>
+          {bars.map(({ variant, share, median, low, high, n }) => (
+            <div class={`bar-row ${variant}`} tabindex="0">
+              <span class="who">{names[variant]}</span>
+              <svg height="16" width="100%" aria-hidden="true"><rect x="-4" y="0" height="16" rx="4" width={`${(share * 0.99).toFixed(2)}%`} /></svg>
+              <span class="much">{show(result, median)}</span>
+              <span class="tip" role="tooltip">{n > 1 ? `${show(result, low)} to ${show(result, high)}, ${n} runs` : 'One run'}</span>
+            </div>
+          ))}
+        </figure>
+      ))}
+    </div>
+    <details class="numbers">
+      <summary>All the numbers</summary>
+      <div class="scroll" tabindex="0" role="region" aria-label="All the numbers">
+        <table>
+          <thead><tr><th scope="col">Median</th>{Object.values(names).map((name) => <th scope="col">{name}</th>)}</tr></thead>
+          <tbody>
+            {Object.values(all).map((r) => (
+              <tr><th scope="row">{r.label}</th>{Object.keys(names).map((v) => <td>{r.values[v] ? show(r, r.values[v].median) : ''}</td>)}</tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p>Margin 0.4.2 against Margin Blood 0.1.0 on a virtual Apple M2 Pro at GitHub. <a href={`${config.sourceRepo}/blob/main/bench/README.md`}>How it was measured</a>.</p>
+    </details>
+  </div>
+</section>

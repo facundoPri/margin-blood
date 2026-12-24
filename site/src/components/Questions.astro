@@ -1,0 +1,34 @@
+---
+import { config } from '../config';
+---
+<section class="questions" id="faq" aria-labelledby="faq-title">
+  <div class="wrap reference">
+    <h2 id="faq-title">Common<br /> questions</h2>
+    <div>
+      <details>
+        <summary>Which Margin should I use?</summary>
+        <p><a href={config.twin}>Margin</a> for every day: it updates itself and has been used for longer. This one if you want your budget to bleed. Both can be installed at once.</p>
+      </details>
+      <details>
+        <summary>What is Blood?</summary>
+        <p><a href="https://github.com/anomalyco/blood">A young compiled language</a> with its own interface library. On a Mac, all of this app’s own code is written in it, down to the calls into Metal and AppKit.</p>
+      </details>
+      <details>
+        <summary>Is the blood on this page the app’s?</summary>
+        <p>Yes. Your browser runs the app’s shader file through WebGPU. The note runs the app’s math engine, compiled from the same Blood code to WebAssembly. Nothing you type leaves the page.</p>
+      </details>
+      <details>
+        <summary>Can I turn the blood off?</summary>
+        <p>Press <kbd aria-label="Shift Command B">⇧⌘B</kbd>. Settings also has its intensity, the drips, the heartbeat and a switch to reduce motion.</p>
+      </details>
+      <details>
+        <summary>Where can I find my notes?</summary>
+        <p>In <code>~/Library/Application Support/Margin Blood/notes/</code>, one <code>.md</code> file each. To move them, choose a new folder in Settings.</p>
+      </details>
+      <details>
+        <summary>Why does macOS block the first launch?</summary>
+        <p>Apple hasn’t notarized it. If you trust the download, try opening the app once, then go to System Settings, Privacy &amp; Security, and choose Open Anyway next to Margin Blood.</p>
+      </details>
+    </div>
+  </div>
+</section>

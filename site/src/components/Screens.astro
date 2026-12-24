@@ -1,0 +1,51 @@
+---
+import { Image } from 'astro:assets';
+import note from '../../../docs/screenshots/note.png';
+import wipe from '../../../docs/screenshots/wipe.png';
+import flood from '../../../docs/screenshots/flood.png';
+import gauze from '../../../docs/screenshots/gauze.png';
+
+const screens = [
+  {
+    name: 'Bleed', image: note, alt: 'A budget note with a loss in red dripping down the page and blood on the letters',
+    title: 'Losses bleed.',
+    text: 'A result under zero opens a wound and drips for a while. Cut text with ⌘X and it opens along the cut. Tick a task and it’s slashed.',
+  },
+  {
+    name: 'Wipe', image: wipe, alt: 'A squeegee halfway down a stained note, the glass clean above it',
+    title: 'Wipe the glass clean.',
+    text: 'Press ⇧⌘K for the squeegee and ⌃⌘S to splatter it again. Before a meeting, ⇧⌘B turns all of it off and leaves you with plain Margin.',
+  },
+  {
+    name: 'Flood', image: flood, alt: 'Blood running down from the top of an empty note',
+    title: 'Deleting a note floods the page.',
+    text: 'The blood is a real fluid on your GPU: it has thickness, it runs, clings to the letters and dries brown. Once it’s dry the simulation sleeps.',
+  },
+  {
+    name: 'Themes', image: gauze, alt: 'A note in the light Gauze theme with small stains',
+    title: 'Two new themes for stains.',
+    text: 'Hemoglobin for the night, Gauze for the day. Margin’s 15 themes are here as well, and so is the editor to make your own.',
+  },
+];
+---
+<section class="section tour" id="tour" aria-labelledby="tour-title">
+  <div class="wrap">
+    <div class="tour-header">
+      <h2 id="tour-title">Inside the wound</h2>
+      <nav class="choices" aria-label="Explore features">
+        {screens.map(({ name }) => <a href={`#${name.toLowerCase()}`}>{name}</a>)}
+      </nav>
+    </div>
+    {screens.map(({ name, image, alt, title, text }) => (
+      <section class="screen" id={name.toLowerCase()} aria-label={name} tabindex="-1">
+        <div>
+          <h3>{title}</h3>
+          <p>{text}</p>
+        </div>
+        <a href={image.src} aria-label={`View full screenshot. ${alt}`}>
+          <Image src={image} alt={alt} format="webp" widths={[600, 960, 1120]} sizes="(max-width: 980px) 88vw, (min-width: 1440px) 714px, 51vw" />
+        </a>
+      </section>
+    ))}
+  </div>
+</section>

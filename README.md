@@ -45,6 +45,21 @@ Everything here is Margin's; its [README](https://github.com/facundoPri/margin#r
 - There is no **Check for Updates…**: Margin's updater is Sparkle, and this has no release feed yet.
 - Changing a list item's indent by dragging keeps the caret where it was in the text below it. In Margin 0.4.2 it can end up past the end of the note.
 
+## Benchmarks
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks-dark.svg">
+  <img src="docs/benchmarks.svg" alt="Margin and Margin Blood side by side: launch, memory, download, CPU per key, math and search" width="880">
+</picture>
+
+Shorter is better. Medians on one virtual M2 Pro, against the published Margin 0.4.2.
+
+- **A quarter of the download**, 2.3 MB against 9.2 MB, and a clean build in 16 seconds instead of 94.
+- **With the blood off, about even**: it opens a little sooner, uses the same memory, and costs the same per key.
+- **The blood has a price**: 18 ms of CPU a key instead of 7, and some 15 MB more memory while the glass is in use.
+- **Rust is faster at the math**, by about 40%. Blood is faster at searching, and markdown is a tie. Both give the same answers: the benchmark fails if they don't.
+
+[All the numbers, and how they were measured](bench/README.md).
+
 ## Status
 A first version. Every push runs the tests on Linux and macOS, then [uses the built app](scripts/try-mac.sh) on macOS 15 and 26: it types, pastes a picture, splatters, opens Settings and a file dialog, and hides and shows it with the shortcut. Dropping files on the window and the trackpad swipe have not been tried by anyone yet.
 
@@ -72,6 +87,8 @@ scripts/bundle.sh                              # dist/Margin Blood.app
 | `gore` | The blood: simulation and drawing |
 | `desk` | What Blood's `ui` does not cover on macOS: menu bar, global shortcut, dialogs, drops |
 | `margin` | The app |
+| `web` | The math and the blood for a browser, used by [the site](site/README.md) |
+| `bench` | [The benchmarks](bench/README.md) |
 
 The app has no C or Objective-C of its own on macOS: Metal, AppKit and Carbon are called from Blood. Blood's `ui` brings its own Objective-C, and on Linux the simulation goes through [a C file](gore/native/gore_wgpu.c), because wgpu is a C library.
 

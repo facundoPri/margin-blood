@@ -1,0 +1,15 @@
+---
+import Install from './Install.astro';
+import { config } from '../config';
+---
+<footer class="closing section install" id="install" aria-labelledby="install-title">
+  <div class="wrap">
+    <Install />
+    <div class="wordmark" aria-hidden="true">Margin Blood</div>
+    <div class="links">
+      <a href="#top">Back to top</a>
+      <a href={config.sourceRepo}>Source on GitHub</a>
+      <a href={config.twin}>The Margin that doesn’t bleed</a>
+    </div>
+  </div>
+</footer>

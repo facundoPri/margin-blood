@@ -1,0 +1,188 @@
+//! What the page asks of the app's own code. The caller owns all memory: text goes in and out
+//! through buffers from `blood_alloc`, and the pane lives in a [[Glass]] it keeps between calls.
+//! `site/src/scripts/blood.ts` is the other side.
+
+namespace web
+
+/// Between the fields of a line, and the lines are the note's.
+const FIELD: str = "\u{1f}"
+
+/// Reads the note the way the app does after a keystroke. One line out per line in:
+/// `kind, start of the content, checked, negative, result, result to copy`, where the kind is one of
+/// `h`eading, `t`ask, `l`ist, `q`uote, `c`ode, or `p`. Returns the length, or 0 if `out` is too small.
+@export("web_read")
+pub fn read(text: [u8], mut out: [u8]) -> u32 {
+    let note = std.text.from_utf8_lossy(text)
+    let infos = markdown.parse_document(note)
+    let lines: Vec<calc.LineInput> = []
+    let i: u64 = 0
+    for line in note.split("\n") {
+        let (kind, content) = buffer.calc_input(line, infos[i])
+        let kind = match kind {
+            .Math => calc.InputKind.Math
+            .Heading => calc.InputKind.Heading
+            .Ignore => calc.InputKind.Ignore
+        }
+        lines.push(calc.LineInput { text: content, kind })
+        i += 1
+    }
+    let results = calc.Calculator.new(calc.Rates.fallback()).evaluate(lines)
+    let page = std.bytes.Bytes.new()
+    for i in 0..infos.len() {
+        if i > 0 { page.push_str("\n") }
+        let checked = infos[i].kind is .Task { checked: true }
+        page.push_str("${kind_of(infos[i].kind)}$FIELD${infos[i].content.start}$FIELD${flag(checked)}$FIELD")
+        if results[i] is .Some(r) { page.push_str("${flag(r.negative)}$FIELD${r.display}$FIELD${r.copy}") }
+    }
+    let bytes: [u8] = page.view_of()
+    if bytes.len() > out.len() { return 0 }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+fn flag(on: bool) -> str { if on { "1" } else { "0" } }
+
+fn kind_of(kind: markdown.LineKind) -> str {
+    match kind {
+        .Heading(_) => "h"
+        .Task { .. } => "t"
+        .Bullet | .Ordered(_) => "l"
+        .Quote => "q"
+        .Code | .Fence => "c"
+        _ => "p"
+    }
+}
+
+/// A [[gore.Pane]] between calls. All zeros is a pane nobody has opened.
+@repr(C)
+@derive(Copy)
+pub struct Glass {
+    params: gore.Params
+    seed: u64
+    w: f32
+    h: f32
+    fit: f32
+    calm: f32
+    shock: f32
+    wipe: f32
+    slosh: f32
+    push_x: f32
+    push_y: f32
+    bpm: f32
+    phase: f32
+    idle: f32
+    intensity: f32
+    light: f32
+}
+
+fn Glass.pane(g: Glass) -> gore.Pane {
+    let p = gore.Pane.new(g.seed, gore.Style { light: g.light > 0.5, intensity: g.intensity })
+    p.spatter.seed = g.seed
+    p.heart = gore.Heart { bpm: g.bpm, phase: g.phase, idle: g.idle }
+    p.params = g.params
+    p.w = g.w
+    p.h = g.h
+    p.fit = g.fit
+    p.calm = g.calm
+    p.shock = g.shock
+    p.wipe = g.wipe
+    p.slosh = g.slosh
+    p.push_x = g.push_x
+    p.push_y = g.push_y
+    p
+}
+
+fn Glass.keep(mut g: Glass, p: gore.Pane) {
+    g.params = p.params
+    g.seed = p.spatter.seed
+    g.calm = p.calm
+    g.shock = p.shock
+    g.wipe = p.wipe
+    g.slosh = p.slosh
+    g.push_x = p.push_x
+    g.push_y = p.push_y
+    g.bpm = p.heart.bpm
+    g.phase = p.heart.phase
+    g.idle = p.heart.idle
+}
+
+@export("web_glass_size")
+pub fn glass_size() -> u32 { std.mem.size_of<Glass>().to_u32() }
+
+/// A clean pane of `w` by `h` points, simulated at `fit` cells and drawn at `sharp` pixels a cell.
+@export("web_open")
+pub fn open(mut g: Glass, seed: u32, w: f32, h: f32, fit: f32, sharp: f32, light: f32) {
+    let p = gore.Pane.new(seed.to_u64(), gore.Style { light: light > 0.5, intensity: 0.75 })
+    p.params.film_w = (w * fit).to_u32().to_f32()
+    p.params.film_h = (h * fit).to_u32().to_f32()
+    p.params.target_w = (w * fit * sharp).to_u32().to_f32()
+    p.params.target_h = (h * fit * sharp).to_u32().to_f32()
+    p.params.scale = sharp
+    g.keep(p)
+    g.w = w
+    g.h = h
+    g.fit = fit
+    g.intensity = 0.75
+    g.light = light
+}
+
+/// Something happened at `a`..`b` on the row `y`, in points. Writes the drops it threw and returns
+/// how many. `what`: 0 a blow at `a` that comes from the left if `b` is positive, 1 a slash, 2 text
+/// cut out, 3 one slow drop, 4 the whole page floods.
+@export("web_spill")
+pub fn spill(mut g: Glass, what: u32, a: f32, b: f32, y: f32, power: f32, mut drops: [gore.Drop]) -> u32 {
+    let p = g.pane()
+    if what == 0 { p.burst(a, y, power, b, 0.0 - std.f32.abs(b)) }
+    if what == 1 { p.slash(a, b, y, power) }
+    if what == 2 { p.excise(a, b, y) }
+    if what == 3 { p.drip(a, y, power) }
+    if what == 4 { p.flood() }
+    let n = std.num.min(p.spatter.drops.len(), drops.len())
+    for i in 0..n { drops[i] = p.spatter.drops[i] }
+    g.keep(p)
+    n.to_u32()
+}
+
+@export("web_wipe")
+pub fn wipe(mut g: Glass) {
+    let p = g.pane()
+    p.start_wipe()
+    g.keep(p)
+}
+
+/// A key went down.
+@export("web_stroke")
+pub fn stroke(mut g: Glass, weight: f32) {
+    let p = g.pane()
+    p.stroke(weight)
+    g.keep(p)
+}
+
+@export("web_smear")
+pub fn smear(mut g: Glass, x: f32, y: f32, dx: f32, dy: f32) {
+    let p = g.pane()
+    p.smear(x, y, dx, dy)
+    g.keep(p)
+}
+
+/// One frame. Writes what the shaders need and returns the substeps, 0 when nothing moves any more,
+/// plus 256 when the film has to be emptied first.
+@export("web_step")
+pub fn step(mut g: Glass, dt: f32, mut params: gore.Params) -> u32 {
+    let p = g.pane()
+    if !p.awake() && p.calm >= 1000.0 { return 0 }
+    let next = p.step(dt)
+    params = next.params
+    g.keep(p)
+    next.substeps + if next.clear { 256 } else { 0 }
+}
+
+@export("web_bpm")
+pub fn bpm(g: Glass) -> f32 { if g.pane().heart.beating() { g.bpm } else { 0.0 } }
+
+/// The trace at this point of the beat, -1 to 1.
+@export("web_ecg")
+pub fn ecg(phase: f32) -> f32 { gore.ecg(phase) }
+
+@export("web_phase")
+pub fn phase(g: Glass) -> f32 { g.phase }

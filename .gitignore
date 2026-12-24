@@ -9,3 +9,6 @@
 dist/
 bench/**/raw*.tsv
 bench/engine/target/
+node_modules/
+.astro/
+.wrangler/

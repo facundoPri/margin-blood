@@ -200,23 +200,37 @@ pub fn Pane.write(mut p: Pane, cover: [u8]) needs { gore.Host } {
     let _ = gore.Host.mask(mut p.sim, cover)
 }
 
+/// What the GPU has to do for one frame.
+@derive(Copy)
+pub struct Step {
+    params: gore.Params
+    substeps: u32
+    /// The last stain faded: empty the film first.
+    clear: bool
+}
+
+/// Advances the pane by `dt` seconds. The drops for this frame stay in `spatter`.
+pub fn Pane.step(mut p: Pane, dt: f32) -> gore.Step {
+    let step: f32 = std.f32.clamp(dt, 0.001, 0.034)
+    let params: gore.Params = p.advance(step)
+    // A film with nothing on it needs no flow: only the pulse is drawn.
+    let substeps: u32 = if !p.dirty() { 1 } else if step > 0.02 { 8 } else { 5 }
+    params.dt = step / substeps.to_f32()
+    let clear: bool = !p.dirty() && p.calm < 1000.0
+    if clear { p.calm = 1000.0 }
+    gore.Step { params, substeps, clear }
+}
+
 /// One frame of `dt` seconds. False when nothing was drawn.
 pub fn Pane.frame(mut p: Pane, dt: f32) -> bool needs { gore.Host } {
     if !p.sim.open { return false }
-    let step: f32 = std.f32.clamp(dt, 0.001, 0.034)
-    let params: gore.Params = p.advance(step)
+    let step: gore.Step = p.step(dt)
     if p.spatter.drops.len() > 0 {
         gore.Host.emit(mut p.sim, p.spatter.drops)
         p.spatter.clear()
     }
-    // A film with nothing on it needs no flow: only the pulse is drawn.
-    let substeps: u32 = if !p.dirty() { 1 } else if step > 0.02 { 8 } else { 5 }
-    params.dt = step / substeps.to_f32()
-    if !p.dirty() && p.calm < 1000.0 {
-        gore.Host.clear(mut p.sim)
-        p.calm = 1000.0
-    }
-    gore.Host.frame(mut p.sim, params, substeps)
+    if step.clear { gore.Host.clear(mut p.sim) }
+    gore.Host.frame(mut p.sim, step.params, step.substeps)
 }
 
 /// The picture as a texture for the window, or 0 when it has to be [[read]].

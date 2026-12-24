@@ -1,0 +1,12 @@
+# Cloudflare static asset headers. Every script and stylesheet is an external
+# file on this origin (astro.config.mjs: inlineStylesheets 'never'), so the CSP
+# needs no 'unsafe-inline'. The page fetches and compiles its own WebAssembly and shaders.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), interest-cohort=()
+  Cross-Origin-Opener-Policy: same-origin
+
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable

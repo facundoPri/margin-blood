@@ -1,0 +1,41 @@
+---
+import '../styles/global.css';
+import { config } from '../config';
+
+const missing = Astro.url.pathname.startsWith('/404');
+const title = missing ? 'Page not found · Margin Blood' : 'Margin Blood: the Mac scratchpad that bleeds';
+const description = 'Margin, the floating notes that do the math, written again in Blood. A fluid simulation runs down the page, losses drip, and the heart races as you type.';
+const canonical = new URL('/', config.siteUrl);
+---
+
+<!doctype html>
+<html lang="en" data-type="software" data-radius="round" data-buttons="pill" data-ground="sand" data-motion>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="page-type" content="software" />
+    <meta name="site-kind" content="software" />
+    <meta name="theme-color" content="#efe5e2" />
+    {missing && <meta name="robots" content="noindex" />}
+    {!missing && <link rel="canonical" href={canonical} />}
+    <link rel="preload" href="/fonts/host.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
+    <link rel="icon" href="/margin-small.svg" type="image/svg+xml" sizes="any" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Margin Blood" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content={new URL('/og.png', canonical)} />
+    <meta property="og:image:alt" content="Margin Blood, a Mac scratchpad with blood running down its page." />
+    <meta property="og:url" content={canonical} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="stylesheet" href="/assets/motion/motion.css" />
+    {!missing && <script is:inline src="/enter.js"></script>}
+  </head>
+  <body>
+    <slot />
+  </body>
+</html>
