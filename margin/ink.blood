@@ -23,13 +23,13 @@ pub struct Stance {
 
 pub service Ink {
     /// The x of each byte offset in `at` along `text`, set on one line.
-    fn offsets(text: str, size: f32, face: u8, at: [u64], mut out: Vec<f32>);
+    fn offsets(text: view str, size: f32, face: u8, at: [u64], mut out: Vec<f32>) -> () from {};
     fn stance(size: f32, face: u8) -> Stance;
 }
 
 /// The window's own text system.
 pub layer Ink.Window(host: u64): Ink needs { ui.WindowHost } {
-    fn offsets(text: str, size: f32, face: u8, at: [u64], mut out: Vec<f32>) {
+    fn offsets(text: view str, size: f32, face: u8, at: [u64], mut out: Vec<f32>) {
         out.clear()
         for _ in 0..at.len { out.push(0.0) }
         if at.len == 0 || text.len() == 0 { return }
@@ -46,7 +46,7 @@ pub layer Ink.Window(host: u64): Ink needs { ui.WindowHost } {
 
 /// Every byte `advance` ems wide; bold faces a tenth wider.
 pub layer Ink.Grid(advance: f32): Ink {
-    fn offsets(_text: str, size: f32, face: u8, at: [u64], mut out: Vec<f32>) {
+    fn offsets(_text: view str, size: f32, face: u8, at: [u64], mut out: Vec<f32>) {
         let step = size * advance * (if face == FACE_BOLD { 1.1 } else { 1.0 })
         out.clear()
         for i in 0..at.len { out.push(at[i].to_f32() * step) }

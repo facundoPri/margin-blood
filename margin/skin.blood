@@ -1,0 +1,147 @@
+//! The active theme's palette as the colors Blood draws with.
+
+namespace margin
+
+@derive(Copy)
+pub struct Skin {
+    pub dark: bool
+    pub surface_estimate: ui.Color
+    pub text: ui.Color
+    pub text_dim: ui.Color
+    pub pill_meta: ui.Color
+    pub text_disabled: ui.Color
+    pub marker: ui.Color
+    pub accent: ui.Color
+    pub checkbox: ui.Color
+    pub checkbox_stroke: ui.Color
+    pub check_mark: ui.Color
+    pub bullet: ui.Color
+    pub accent_wash: ui.Color
+    pub selection: ui.Color
+    pub result: ui.Color
+    pub code_bg: ui.Color
+    pub code_text: ui.Color
+    pub inline_code_bg: ui.Color
+    pub code_border: ui.Color
+    pub border: ui.Color
+    pub hairline: ui.Color
+    pub hover: ui.Color
+    pub pressed: ui.Color
+    pub surface: ui.Color
+    pub window_tint: ui.Color
+    pub format_icon: ui.Color
+    pub title_rest: ui.Color
+    pub title_hover: ui.Color
+    pub title_icon: ui.Color
+    pub popover_bg: ui.Color
+    pub sheet_bg: ui.Color
+    pub popover_border: ui.Color
+    pub popover_placeholder: ui.Color
+    pub popover_shadow: ui.Color
+}
+
+pub fn Skin.of(p: prefs.Palette) -> Skin {
+    Skin {
+        dark: p.dark
+        surface_estimate: ink(p.surface_estimate)
+        text: ink(p.text)
+        text_dim: ink(p.text_dim)
+        pill_meta: ink(p.pill_meta)
+        text_disabled: ink(p.text_disabled)
+        marker: ink(p.marker)
+        accent: ink(p.accent)
+        checkbox: ink(p.checkbox)
+        checkbox_stroke: ink(p.checkbox_stroke)
+        check_mark: ink(p.check_mark)
+        bullet: ink(p.bullet)
+        accent_wash: ink(p.accent_wash)
+        selection: ink(p.selection)
+        result: ink(p.result)
+        code_bg: ink(p.code_bg)
+        code_text: ink(p.code_text)
+        inline_code_bg: ink(p.inline_code_bg)
+        code_border: ink(p.code_border)
+        border: ink(p.border)
+        hairline: ink(p.hairline)
+        hover: ink(p.hover)
+        pressed: ink(p.pressed)
+        surface: ink(p.surface)
+        window_tint: ink(p.window_tint)
+        format_icon: ink(p.format_icon)
+        title_rest: ink(p.title_rest)
+        title_hover: ink(p.title_hover)
+        title_icon: ink(p.title_icon)
+        popover_bg: ink(p.popover_bg)
+        sheet_bg: ink(p.sheet_bg)
+        popover_border: ink(p.popover_border)
+        popover_placeholder: ink(p.popover_placeholder)
+        popover_shadow: ink(p.popover_shadow)
+    }
+}
+
+/// An sRGB color as the linear one Blood takes.
+pub fn ink(c: prefs.Rgba) -> ui.Color {
+    ui.Color { r: linear(c.r), g: linear(c.g), b: linear(c.b), a: c.a }
+}
+
+priv fn linear(v: f32) -> f32 {
+    if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+pub fn Skin.tone(s: Skin, tone: Tone) -> ui.Color {
+    match tone {
+        .Text => s.text
+        .Dim => s.text_dim
+        .Marker => s.marker
+        .Accent => s.accent
+        .CodeText => s.code_text
+        .Clear => ui.Color.clear()
+    }
+}
+
+/// Between two skins, for a theme change that fades.
+pub fn Skin.mix(a: Skin, b: Skin, t: f32) -> Skin {
+    if t >= 1.0 { return b }
+    Skin {
+        dark: b.dark
+        surface_estimate: blend(a.surface_estimate, b.surface_estimate, t)
+        text: blend(a.text, b.text, t)
+        text_dim: blend(a.text_dim, b.text_dim, t)
+        pill_meta: blend(a.pill_meta, b.pill_meta, t)
+        text_disabled: blend(a.text_disabled, b.text_disabled, t)
+        marker: blend(a.marker, b.marker, t)
+        accent: blend(a.accent, b.accent, t)
+        checkbox: blend(a.checkbox, b.checkbox, t)
+        checkbox_stroke: blend(a.checkbox_stroke, b.checkbox_stroke, t)
+        check_mark: blend(a.check_mark, b.check_mark, t)
+        bullet: blend(a.bullet, b.bullet, t)
+        accent_wash: blend(a.accent_wash, b.accent_wash, t)
+        selection: blend(a.selection, b.selection, t)
+        result: blend(a.result, b.result, t)
+        code_bg: blend(a.code_bg, b.code_bg, t)
+        code_text: blend(a.code_text, b.code_text, t)
+        inline_code_bg: blend(a.inline_code_bg, b.inline_code_bg, t)
+        code_border: blend(a.code_border, b.code_border, t)
+        border: blend(a.border, b.border, t)
+        hairline: blend(a.hairline, b.hairline, t)
+        hover: blend(a.hover, b.hover, t)
+        pressed: blend(a.pressed, b.pressed, t)
+        surface: blend(a.surface, b.surface, t)
+        window_tint: blend(a.window_tint, b.window_tint, t)
+        format_icon: blend(a.format_icon, b.format_icon, t)
+        title_rest: blend(a.title_rest, b.title_rest, t)
+        title_hover: blend(a.title_hover, b.title_hover, t)
+        title_icon: blend(a.title_icon, b.title_icon, t)
+        popover_bg: blend(a.popover_bg, b.popover_bg, t)
+        sheet_bg: blend(a.sheet_bg, b.sheet_bg, t)
+        popover_border: blend(a.popover_border, b.popover_border, t)
+        popover_placeholder: blend(a.popover_placeholder, b.popover_placeholder, t)
+        popover_shadow: blend(a.popover_shadow, b.popover_shadow, t)
+    }
+}
+
+pub fn blend(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    ui.Color { r: lerp(a.r, b.r, t), g: lerp(a.g, b.g, t), b: lerp(a.b, b.b, t), a: lerp(a.a, b.a, t) }
+}
+
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }

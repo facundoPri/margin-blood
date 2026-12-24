@@ -1,0 +1,219 @@
+//! How one line of markdown is styled: which bytes are dim, bold, code…
+
+namespace margin
+
+/// A color by what it is for, so laid out text follows the theme.
+@derive(Copy, Eq, Show)
+pub enum Tone { Text, Dim, Marker, Accent, CodeText, Clear }
+
+@derive(Copy, Eq, Show)
+struct RunStyle {
+    tone: Tone = .Text
+    bold: bool = false
+    semibold: bool = false
+    italic: bool = false
+    mono: bool = false
+    strike: bool = false
+    underline: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Run {
+    pub start: u64
+    pub end: u64
+    pub face: u8
+    pub tone: Tone
+    pub underline: bool
+    pub strike: bool
+}
+
+/// What a line's look depends on besides its text and kind.
+@derive(Copy, Eq, Show)
+pub struct LineFlags {
+    /// The line has a result, so labels and comments in it are dim.
+    pub result: bool = false
+    /// The block marker shows as typed.
+    pub raw_marker: bool = false
+    /// An image line whose picture is missing.
+    pub dimmed: bool = false
+    pub level: u64 = 0
+    /// The inline code span whose backticks show.
+    pub open_code_span: Option<u64> = .None
+}
+
+@derive(Copy, Eq, Show)
+enum Paint { Dim, Marker, Accent, Bold, Italic, BoldItalic, Strike, Mono, HiddenTick, Tick, Link, Composed }
+
+struct Coat {
+    range: markdown.Range
+    paint: Paint
+}
+
+priv fn RunStyle.coat(mut s: RunStyle, paint: Paint) {
+    match paint {
+        .Dim => { s.tone = .Dim }
+        .Marker => {
+            s.tone = .Marker
+            s.underline = false
+            s.strike = false
+        }
+        .Accent => { s.tone = .Accent }
+        .Bold => { s.bold = true }
+        .Italic => { s.italic = true }
+        .BoldItalic => {
+            s.bold = true
+            s.italic = true
+        }
+        .Strike => { s.strike = true }
+        .Mono => {
+            s.mono = true
+            s.tone = .CodeText
+        }
+        .HiddenTick => {
+            s.mono = false
+            s.tone = .Clear
+        }
+        .Tick => {
+            s.coat(.Marker)
+            s.mono = false
+        }
+        .Link => {
+            s.tone = .Accent
+            s.underline = true
+        }
+        .Composed => { s.underline = true }
+    }
+}
+
+priv fn RunStyle.face(s: RunStyle) -> u8 {
+    if s.mono { return FACE_MONO }
+    if s.italic { return if s.bold || s.semibold { FACE_BOLD_ITALIC } else { FACE_ITALIC } }
+    if s.bold { FACE_BOLD } else if s.semibold { FACE_SEMIBOLD } else { FACE_BODY }
+}
+
+pub fn is_code(kind: markdown.LineKind) -> bool { kind is .Code | .Fence }
+
+priv fn clamped(r: markdown.Range, len: u64) -> markdown.Range { markdown.Range.new(std.num.min(r.start, len), std.num.min(r.end, len)) }
+
+/// The styled runs of `text`, covering all of it. `composed` is the part an
+/// input method is still writing.
+pub fn line_runs(text: str, info: markdown.LineInfo, composed: Option<markdown.Range>, flags: LineFlags) -> Vec<Run> {
+    let len = text.len()
+    let base = RunStyle {}
+    match info.kind {
+        .Heading(_) => { base.semibold = true }
+        .Quote => { base.tone = .Dim }
+        .Code => base.coat(.Mono)
+        .Fence => {
+            base.mono = true
+            base.tone = .Marker
+        }
+        .Separator => { base.tone = .Marker }
+        _ => {}
+    }
+    if flags.dimmed { base.tone = .Dim }
+    let coats: Vec<Coat> = []
+    let marker = clamped(info.marker, len)
+    match info.kind {
+        .Ordered(_) => coats.push(Coat { range: marker, paint: .Accent })
+        .Code | .Fence | .Separator => {}
+        _ => coats.push(Coat { range: marker, paint: .Marker })
+    }
+    if flags.result {
+        for range in calc_dim_ranges(text, clamped(info.content, len)) { coats.push(Coat { range, paint: .Dim }) }
+    }
+    if !is_code(info.kind) {
+        for i in 0..info.spans.len() {
+            let span = info.spans[i]
+            let (paint, ticks) = match span.style {
+                .Bold => (Paint.Bold, Paint.Marker)
+                .Italic => (Paint.Italic, Paint.Marker)
+                .BoldItalic => (Paint.BoldItalic, Paint.Marker)
+                .Strike => (Paint.Strike, Paint.Marker)
+                .Code => (Paint.Mono, if flags.open_code_span == .Some(i) { Paint.Tick } else { Paint.HiddenTick })
+                .Link => (Paint.Link, Paint.Marker)
+            }
+            coats.push(Coat { range: clamped(span.range, len), paint })
+            for m in span.markers { coats.push(Coat { range: clamped(m, len), paint: ticks }) }
+        }
+    }
+    if composed is .Some(range) { coats.push(Coat { range: clamped(range, len), paint: .Composed }) }
+
+    let cuts: Vec<u64> = [0, len]
+    for c in coats {
+        cuts.push(c.range.start)
+        cuts.push(c.range.end)
+    }
+    cuts.sort()
+    let runs: Vec<Run> = []
+    let last: Option<RunStyle> = .None
+    for i in 1..cuts.len() {
+        let start = cuts[i - 1]
+        let end = cuts[i]
+        if start >= end { continue }
+        let style = base
+        for c in coats {
+            if c.range.start <= start && end <= c.range.end { style.coat(c.paint) }
+        }
+        let at = runs.len()
+        if last == .Some(style) && at > 0 {
+            runs[at - 1].end = end
+            continue
+        }
+        last = .Some(style)
+        runs.push(Run { start, end, face: style.face(), tone: style.tone, underline: style.underline, strike: style.strike })
+    }
+    runs
+}
+
+/// The parts of a line the calculator does not read: quoted text, a leading
+/// `Label:` and a trailing `// comment`.
+pub fn calc_dim_ranges(text: str, content: markdown.Range) -> Vec<markdown.Range> {
+    let out: Vec<markdown.Range> = []
+    let comment = content.end
+    let at = content.start
+    while at + 1 < content.end {
+        if text.byte(at) == 47 && text.byte(at + 1) == 47 && (at == content.start || is_space(text.byte(at - 1))) {
+            comment = at
+            break
+        }
+        at += 1
+    }
+    // Quoted text reads as a space, so a label may follow it.
+    let quoted: Option<u64> = .None
+    let lead: Option<u64> = .None
+    let colon: Option<u64> = .None
+    let equals = false
+    for (i, c) in text[content.start..comment].char_indices() {
+        let here = content.start + i
+        if c == '"' || c == '“' || c == '”' {
+            let after = here + text.decode_char(here).len
+            match quoted {
+                .Some(start) => {
+                    out.push(markdown.Range.new(start, after))
+                    quoted = .None
+                }
+                .None => { quoted = .Some(here) }
+            }
+            continue
+        }
+        if quoted is .Some(_) { continue }
+        if lead == .None && !std.text.is_whitespace(c) { lead = .Some(here) }
+        if c == '=' && colon == .None { equals = true }
+        if c == ':' && colon == .None { colon = .Some(here) }
+    }
+    if quoted is .Some(start) {
+        out.push(markdown.Range.new(start, comment))
+    }
+    if lead is .Some(from) {
+        if colon is .Some(to) {
+            let spaced = to + 1 >= comment || std.text.is_whitespace(text.decode_char(to + 1).c)
+            if std.text.is_alphabetic(text.decode_char(from).c) && !equals && spaced { out.push(markdown.Range.new(from, to + 1)) }
+        }
+    }
+    if comment < content.end { out.push(markdown.Range.new(comment, content.end)) }
+    out.sort_by(|a, b| a.start.cmp(b.start))
+    out
+}
+
+priv fn is_space(b: u8) -> bool { b == 32 || b == 9 }

@@ -1,0 +1,498 @@
+//! A note laid out for one width: rows, columns of glyphs, code blocks,
+//! pictures and results. Positions are points from the text column's corner.
+
+namespace margin
+
+pub const RESULT_GAP: f32 = 16.0
+priv const MIN_WRAP: f32 = 48.0
+pub const CODE_FONT_SCALE: f32 = 0.9
+pub const CODE_LINE_HEIGHT: f32 = 1.5
+pub const CODE_PAD_X: f32 = 12.0
+pub const CODE_PAD_Y: f32 = 10.0
+pub const CODE_MARGIN: f32 = 4.0
+pub const CODE_RADIUS: f32 = 8.0
+pub const CODE_LABEL: f32 = 11.5
+pub const INLINE_CODE_RADIUS: f32 = 4.0
+/// Between a list number and its text, over the number's own width.
+priv const NUMBER_GAP: f32 = 6.0
+
+/// `points` at the default text size, scaled with the zoom.
+pub fn scaled(points: f32, base: f32) -> f32 { base * (points / prefs.BODY_FONT_SIZE) }
+
+pub fn line_font_size(kind: markdown.LineKind, base: f32) -> f32 {
+    match kind {
+        .Heading(level) => base * prefs.heading_scale(level)
+        .Code | .Fence => base * CODE_FONT_SCALE
+        _ => base
+    }
+}
+
+pub fn row_height(kind: markdown.LineKind, base: f32, last: bool) -> f32 {
+    let size = line_font_size(kind, base)
+    match kind {
+        .Blank => if last { size * prefs.LINE_HEIGHT } else { scaled(prefs.BLANK_LINE_HEIGHT, base) }
+        .Heading(_) => size * prefs.HEADING_LINE_HEIGHT
+        .Code | .Fence => size * CODE_LINE_HEIGHT
+        _ => size * prefs.LINE_HEIGHT
+    }
+}
+
+pub fn gap_between(above: markdown.LineKind, below: markdown.LineKind, base: f32) -> f32 {
+    if above is .Blank || below is .Blank { return 0.0 }
+    let before = if below.is_list() { prefs.LIST_ITEM_GAP } else { 0.0 }
+    let points = if above is .Heading(_) {
+        std.f32.max(prefs.HEADING_GAP, before)
+    } else if above.is_list() {
+        prefs.LIST_ITEM_GAP + before
+    } else {
+        before
+    }
+    scaled(points, base)
+}
+
+pub fn marker_x(level: u64, base: f32) -> f32 { scaled(prefs.LIST_INDENT * level.to_f32(), base) }
+
+/// One line, shaped and wrapped.
+pub struct Shaped {
+    text: str
+    kind: markdown.LineKind
+    flags: LineFlags
+    composed: Option<markdown.Range>
+    wrap: f32
+    base: f32
+    /// Bytes before this are the hidden block marker.
+    pub body: u64
+    pub indent: f32
+    pub marker_x: f32
+    pub marker_hidden: bool
+    /// Where each row begins.
+    pub rows: Vec<u64>
+    /// The x of every byte from `body` on, as if nothing wrapped.
+    xs: Vec<f32>
+    pub runs: Vec<Run>
+    /// "1." with its width, for a numbered item.
+    pub number: Option<(str, f32)>
+}
+
+pub fn Shaped.len(s: Shaped) -> u64 { s.text.len() }
+
+pub fn Shaped.row_range(s: Shaped, row: u64) -> markdown.Range {
+    let end = if row + 1 < s.rows.len() { s.rows[row + 1] } else { s.text.len() }
+    markdown.Range.new(s.rows[row], end)
+}
+
+pub fn Shaped.row_of(s: Shaped, index: u64) -> u64 {
+    let row = s.rows.len() - 1
+    while row > 0 && s.rows[row] > index { row -= 1 }
+    row
+}
+
+/// The unwrapped x of byte `index`.
+priv fn Shaped.along(s: Shaped, index: u64) -> f32 {
+    if index <= s.body { return 0.0 }
+    s.xs[std.num.min(index - s.body, s.xs.len() - 1)]
+}
+
+/// Where byte `index` is on `row`, from the text column's left edge.
+pub fn Shaped.x_in_row(s: Shaped, index: u64, row: u64) -> f32 { s.indent + s.along(index) - s.along(s.rows[row]) }
+
+/// The byte of `row` nearest to `x`.
+pub fn Shaped.index_at(s: Shaped, row: u64, x: f32) -> u64 {
+    let range = s.row_range(row)
+    let want = x - s.indent + s.along(range.start)
+    let best = range.start
+    let near = std.f32.abs(want - s.along(best))
+    let at = range.start
+    while at < range.end {
+        at += s.text.decode_char(at).len
+        // The start of the next row is not on this one.
+        if at == range.end && row + 1 < s.rows.len() { break }
+        let far = std.f32.abs(want - s.along(at))
+        if far < near {
+            near = far
+            best = at
+        }
+    }
+    best
+}
+
+/// The boxes `range` covers, one for each row it touches.
+pub fn Shaped.range_rects(s: Shaped, range: markdown.Range, row_h: f32) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    for row in 0..s.rows.len() {
+        let r = s.row_range(row)
+        let start = std.num.max(range.start, r.start)
+        let end = std.num.min(range.end, r.end)
+        if start >= end { continue }
+        let x = s.x_in_row(start, row)
+        out.push(ui.Rect.new(x, row_h * row.to_f32(), s.x_in_row(end, row) - x, row_h))
+    }
+    out
+}
+
+/// The body's first byte and its indent.
+pub fn body_geometry(info: markdown.LineInfo, len: u64, flags: LineFlags, base: f32, number_w: f32) -> (u64, f32) {
+    let content = std.num.min(info.content.start, len)
+    let column = marker_x(flags.level, base)
+    let text_x = scaled(prefs.CHECKBOX_SIZE + prefs.LIST_MARKER_GAP, base)
+    if info.kind.is_list() && flags.raw_marker { return (std.num.min(info.marker.start, len), column) }
+    match info.kind {
+        .Ordered(_) => (content, column + std.f32.max(text_x, number_w + scaled(NUMBER_GAP, base)))
+        .Bullet | .Task { .. } => (content, column + text_x)
+        .Heading(_) => if flags.raw_marker { (0, 0.0) } else { (content, 0.0) }
+        .Code | .Fence => (0, scaled(CODE_PAD_X, base))
+        _ => (0, 0.0)
+    }
+}
+
+priv fn shape(
+    text: view str,
+    info: markdown.LineInfo,
+    composed: Option<markdown.Range>,
+    flags: LineFlags,
+    wrap: f32,
+    base: f32,
+) -> Shaped needs { Ink } {
+    let size = line_font_size(info.kind, base)
+    let number: Option<(str, f32)> = .None
+    if info.kind is .Ordered(_) && !flags.raw_marker {
+        let label = markdown.trim(text[info.marker.start..info.marker.end]).to_owned()
+        let w = text_width(label, size, FACE_BODY)
+        number = .Some((move label, w))
+    }
+    let number_w = if number is .Some((_, w)) { w } else { 0.0 }
+    let (body, indent) = body_geometry(info, text.len(), flags, base, number_w)
+    let runs: Vec<Run> = []
+    for r in line_runs(text, info, composed, flags) {
+        if r.end > body { runs.push(Run { start: std.num.max(r.start, body), ..r }) }
+    }
+    let xs = measure(text, body, runs, size)
+    let right = if is_code(info.kind) { scaled(CODE_PAD_X, base) } else { 0.0 }
+    let rows = wrap_rows(text, body, xs, std.f32.max(wrap - indent - right, MIN_WRAP))
+    Shaped {
+        text: text.to_owned()
+        kind: info.kind
+        flags
+        composed
+        wrap
+        base
+        body
+        indent
+        marker_x: marker_x(flags.level, base)
+        marker_hidden: info.kind.is_list() && !flags.raw_marker
+        rows
+        xs
+        runs
+        number
+    }
+}
+
+/// The x of every byte from `body` to the end, run after run.
+priv fn measure(text: str, body: u64, runs: [Run], size: f32) -> Vec<f32> needs { Ink } {
+    let xs: Vec<f32> = [0.0]
+    let pen: f32 = 0.0
+    let at: Vec<u64> = []
+    let got: Vec<f32> = []
+    for i in 0..runs.len {
+        let part = text[runs[i].start..runs[i].end]
+        at.clear()
+        for b in 1..part.len() + 1 { at.push(b) }
+        // Bytes inside a character take the x of its start.
+        for b in 1..part.len() {
+            if !part.is_char_boundary(b) { at[b - 1] = at[std.num.max(b, 2) - 2] }
+        }
+        Ink.offsets(part, size, runs[i].face, at, mut got)
+        for b in 0..got.len() { xs.push(pen + got[b]) }
+        if got.len() > 0 { pen += got[got.len() - 1] }
+    }
+    while xs.len() < text.len() - body + 1 { xs.push(pen) }
+    xs
+}
+
+/// Where rows begin: before the last word that would not fit, or inside a word
+/// longer than a row. Spaces hang past the edge.
+priv fn wrap_rows(text: str, body: u64, xs: [f32], width: f32) -> Vec<u64> {
+    let rows: Vec<u64> = [body]
+    let row = body
+    let candidate = body
+    let seen_word = false
+    let after_space = false
+    let at = body
+    while at < text.len() {
+        let c = text.decode_char(at)
+        let space = std.text.is_whitespace(c.c)
+        if !space {
+            if seen_word && (after_space || c.c >= '⺀') { candidate = at }
+            seen_word = true
+            let right = xs[at + c.len - body] - xs[row - body]
+            if right > width && at > row {
+                row = if candidate > row { candidate } else { at }
+                rows.push(row)
+            }
+        }
+        after_space = space
+        at += c.len
+    }
+    rows
+}
+
+pub struct ResultBox {
+    pub text: str
+    pub w: f32
+}
+
+pub struct ImageBox {
+    pub path: str
+    pub w: f32
+    pub h: f32
+}
+
+pub struct LineBox {
+    pub y: f32
+    pub row_h: f32
+    pub size: f32
+    pub shaped: Shaped
+    pub result: Option<ResultBox>
+    /// A collapsed fence, or an image line showing its picture.
+    pub text_hidden: bool
+    pub image: Option<ImageBox>
+    /// How far below its place it still shows: lines glide when others come or go.
+    pub shift: f32
+}
+
+pub fn LineBox.text_height(l: LineBox) -> f32 {
+    if l.text_hidden { 0.0 } else { l.row_h * l.shaped.rows.len().to_f32() }
+}
+
+pub fn LineBox.height(l: LineBox) -> f32 {
+    match l.image {
+        .Some(image) => image.h + 2.0 * prefs.LIST_ITEM_GAP
+        .None => l.text_height()
+    }
+}
+
+/// A fenced block: its lines, its box, the language and the copy button.
+pub struct CodeBox {
+    pub lines: markdown.Range
+    pub top: f32
+    pub bottom: f32
+    pub label: Option<str>
+    pub copy_w: f32
+}
+
+/// What a layout is made from.
+pub struct Page {
+    pub width: f32
+    pub base: f32
+    pub composed: Option<markdown.Range> = .None
+    pub caret: buffer.CaretContext = buffer.CaretContext {}
+    /// Pictures by line.
+    pub images: Vec<Option<ImageBox>> = []
+    /// Results by line, as shown.
+    pub results: Vec<Option<str>> = []
+}
+
+pub struct DocLayout {
+    pub lines: Vec<LineBox> = []
+    pub starts: Vec<u64> = []
+    pub height: f32 = 0.0
+    /// The height without the rows only the caret reveals.
+    pub resting: f32 = 0.0
+    pub width: f32 = 0.0
+    pub base: f32 = prefs.BODY_FONT_SIZE
+    pub code: Vec<CodeBox> = []
+}
+
+/// Lays `b` out on `page`, reusing the lines of `old` that did not change.
+pub fn lay_out(
+    b: buffer.Buffer,
+    infos: [markdown.LineInfo],
+    blocks: [markdown.CodeBlock],
+    page: Page,
+    move old: DocLayout,
+) -> DocLayout needs { Ink } {
+    let base = page.base
+    let count = b.line_count()
+    let levels = markdown.list_levels(infos)
+    let pad = scaled(CODE_PAD_Y, base)
+    let margin = scaled(CODE_MARGIN, base)
+    let out = DocLayout { width: page.width, base }
+    let kept: Vec<Option<Old>> = []
+    for line in move old.lines { kept.push(.Some(Old { y: line.y + line.shift, shaped: line.shaped })) }
+    let y: f32 = 0.0
+    let revealed: f32 = 0.0
+    let next_block: u64 = 0
+    let open: Option<(markdown.Range, f32)> = .None
+    let after_block = false
+    for i in 0..count {
+        let info = infos[i]
+        let text = b.line_text(i)
+        let range = b.line_range(i)
+        let result: Option<ResultBox> = .None
+        if page.results[i] is .Some(shown) {
+            result = .Some(ResultBox { text: shown.clone(), w: text_width(shown, base, FACE_DIGITS) })
+        }
+        let wrap = page.width - (if result is .Some(r) { r.w + RESULT_GAP } else { 0.0 })
+        let composed: Option<markdown.Range> = .None
+        if page.composed is .Some(m) {
+            if m.start >= range.start && m.end <= range.end {
+                composed = .Some(markdown.Range.new(m.start - range.start, m.end - range.start))
+            }
+        }
+        let image = page.images[i].clone()
+        let flags = LineFlags {
+            result: result is .Some(_)
+            raw_marker: page.caret.raw_marker == .Some(i)
+            dimmed: image is .None && markdown.image_ref(text) is .Some(_)
+            level: levels[i]
+            open_code_span: if page.caret.code_span is .Some(s) && s.line == i { .Some(s.index) } else { .None }
+        }
+        let was = take_same(mut kept, i, count, text, info.kind)
+        let shown_y: Option<f32> = if was is .Some(o) { .Some(o.y) } else { .None }
+        let shaped = match move was {
+            .Some(o) => if o.shaped.fits(info, composed, flags, wrap, base) { o.shaped } else { shape(text, info, composed, flags, wrap, base) }
+            .None => shape(text, info, composed, flags, wrap, base)
+        }
+        if i > 0 { y += gap_between(infos[i - 1].kind, info.kind, base) }
+        if after_block {
+            y += margin
+            after_block = false
+        }
+        if next_block < blocks.len && blocks[next_block].open == i {
+            if i > 0 { y += margin }
+            open = .Some((blocks[next_block].lines(count), y))
+            y += pad
+            next_block += 1
+        }
+        let fence = info.kind is .Fence && open is .Some(_)
+        let collapsed = fence && !(open is .Some((lines, _)) && page.caret.code_open == .Some(lines.start))
+        let line = LineBox {
+            y
+            row_h: row_height(info.kind, base, i + 1 == count)
+            size: line_font_size(info.kind, base)
+            shaped
+            result
+            text_hidden: collapsed || image is .Some(_)
+            image
+            shift: if shown_y is .Some(old_y) { old_y - y } else { 0.0 }
+        }
+        if fence && !collapsed { revealed += line.text_height() }
+        y += line.height()
+        if open is .Some((lines, top)) && lines.end == i + 1 {
+            y += pad
+            let label = markdown.fence_language(b.line_text(lines.start).to_owned())
+            out.code.push(CodeBox { lines, top, bottom: y, label, copy_w: text_width("Copied", scaled(CODE_LABEL, base), FACE_BODY) })
+            open = .None
+            after_block = true
+        }
+        out.lines.push(line)
+        out.starts.push(range.start)
+    }
+    out.height = y
+    out.resting = y - revealed
+    out
+}
+
+/// A line of the layout before, and where it showed.
+struct Old {
+    y: f32
+    shaped: Shaped
+}
+
+/// The old line with the same text: at its place, or as far from the end.
+priv fn take_same(mut kept: Vec<Option<Old>>, i: u64, count: u64, text: str, kind: markdown.LineKind) -> Option<Old> {
+    let from_end = if i + kept.len() >= count { i + kept.len() - count } else { kept.len() }
+    for at in [i, from_end] {
+        if at >= kept.len() { continue }
+        let same = match kept[at] {
+            .Some(o) => o.shaped.kind == kind && o.shaped.text == text
+            .None => false
+        }
+        if same { return kept[at].take() }
+    }
+    .None
+}
+
+/// Whether the line would come out the same again.
+priv fn Shaped.fits(s: Shaped, info: markdown.LineInfo, composed: Option<markdown.Range>, flags: LineFlags, wrap: f32, base: f32) -> bool {
+    s.wrap == wrap && s.base == base && s.flags == flags && s.composed == composed && s.kind == info.kind
+}
+
+/// The line under `y`, clamped to the note.
+pub fn DocLayout.line_at(d: DocLayout, y: f32) -> u64 {
+    let lo: u64 = 0
+    let hi = d.lines.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if d.lines[mid].y <= y { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// The lines between `top` and `bottom`, with one to spare on each side.
+pub fn DocLayout.visible(d: DocLayout, top: f32, bottom: f32) -> markdown.Range {
+    if d.lines.is_empty() { return markdown.Range.new(0, 0) }
+    let first = d.line_at(top)
+    let last = d.line_at(bottom)
+    markdown.Range.new(if first > 0 { first - 1 } else { 0 }, std.num.min(last + 2, d.lines.len()))
+}
+
+pub fn DocLayout.line_of(d: DocLayout, offset: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = d.starts.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if d.starts[mid] <= offset { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// A place for the caret: its line, its row there and its box.
+pub struct CaretSpot {
+    pub line: u64
+    pub row: u64
+    pub at: ui.Rect
+}
+
+pub fn DocLayout.caret(d: DocLayout, offset: u64) -> CaretSpot {
+    let line = d.line_of(offset)
+    let l = d.lines[line]
+    let index = std.num.min(offset - std.num.min(d.starts[line], offset), l.shaped.len())
+    if l.image is .Some(image) {
+        // Beside the picture, as tall as it is.
+        let x = if index == 0 { - 2.0 } else { image.w + 2.0 }
+        return CaretSpot { line, row: 0, at: ui.Rect.new(x, l.y + prefs.LIST_ITEM_GAP, 0.0, image.h) }
+    }
+    let row = l.shaped.row_of(index)
+    let h = if l.text_hidden { 0.0 } else { l.row_h }
+    CaretSpot { line, row, at: ui.Rect.new(l.shaped.x_in_row(index, row), l.y + l.row_h * row.to_f32(), 0.0, h) }
+}
+
+pub fn DocLayout.rows(d: DocLayout, line: u64) -> u64 {
+    let l = d.lines[line]
+    if l.text_hidden { 1 } else { l.shaped.rows.len() }
+}
+
+/// The offset nearest to `x` on `row` of `line`.
+pub fn DocLayout.offset_in(d: DocLayout, line: u64, row: u64, x: f32) -> u64 {
+    let l = d.lines[line]
+    let start = d.starts[line]
+    if l.image is .Some(image) { return if x < image.w / 2.0 { start } else { start + l.shaped.len() } }
+    if l.text_hidden { return start + l.shaped.len() }
+    start + l.shaped.index_at(row, x)
+}
+
+/// The offset nearest to a point.
+pub fn DocLayout.offset_at(d: DocLayout, x: f32, y: f32) -> u64 {
+    if y < 0.0 || d.lines.is_empty() { return 0 }
+    let line = d.line_at(y)
+    let l = d.lines[line]
+    if y >= d.height { return d.starts[d.lines.len() - 1] + d.lines[d.lines.len() - 1].shaped.len() }
+    if l.image is .None && y - l.y >= l.text_height() {
+        // Between lines, or under a collapsed fence.
+        if l.text_hidden { return d.starts[line] + l.shaped.len() }
+        return d.offset_in(line, l.shaped.rows.len() - 1, x)
+    }
+    let row = std.num.min(((y - l.y) / l.row_h).to_u64(), l.shaped.rows.len() - 1)
+    d.offset_in(line, row, x)
+}

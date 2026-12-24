@@ -1,0 +1,110 @@
+namespace margin
+
+/// `text` laid out `width` points wide with half-em letters.
+fn laid(text: str, width: f32, caret: Option<u64> = .None, move old: DocLayout = DocLayout {}) -> DocLayout {
+    let b = buffer.Buffer.new(text)
+    let infos = markdown.parse_document(text)
+    let blocks = markdown.code_blocks(infos)
+    let page = Page { width, base: 15.0 }
+    for _ in infos {
+        page.images.push(.None)
+        page.results.push(.None)
+    }
+    if caret is .Some(at) {
+        b.move_to(at, false)
+        page.caret = b.caret_context(infos, blocks)
+    }
+    provide { Ink.Grid(0.5) } { lay_out(b, infos, blocks, page, old) }
+}
+
+test "words wrap whole and spaces hang" {
+    // 7.5 points a letter: ten fit.
+    let d = laid("aaaa bbbb cccc", 78.0)
+    assert d.lines[0].shaped.rows == [0, 10]
+    assert d.height == 2.0 * 15.0 * 1.35
+    assert laid("aaaa bbbbb cccc", 78.0).lines[0].shaped.rows == [0, 11]
+}
+
+test "a word longer than a row breaks inside" {
+    assert laid("abcdefghijklmnopqrstuvwxy", 78.0).lines[0].shaped.rows == [0, 10, 20]
+}
+
+test "clicks land on the nearest letter and never on the next row" {
+    let d = laid("aaaa bbbb cccc", 78.0)
+    assert d.offset_at(0.0, 2.0) == 0
+    assert d.offset_at(11.0, 2.0) == 1
+    assert d.offset_at(12.0, 2.0) == 2
+    assert d.offset_at(500.0, 2.0) == 9
+    assert d.offset_at(0.0, 22.0) == 10
+    assert d.offset_at(500.0, 22.0) == 14
+    assert d.offset_at(500.0, 900.0) == 14
+    assert d.offset_at(500.0, - 5.0) == 0
+}
+
+test "the caret sits after the letters before it" {
+    let d = laid("aaaa bbbb cccc", 78.0)
+    let spot = d.caret(12)
+    assert spot.row == 1
+    assert spot.at.x == 15.0
+    assert spot.at.y == 20.25
+}
+
+test "list markers hide and hang, and show when the caret is in them" {
+    let d = laid("  - [ ] nested\n- [ ] a", 400.0)
+    assert d.lines[1].shaped.body == 6
+    assert d.lines[1].shaped.indent == 22.5
+    assert d.lines[1].shaped.marker_hidden
+    let raw = laid("- [ ] a", 400.0, .Some(1))
+    assert raw.lines[0].shaped.body == 0
+    assert raw.lines[0].shaped.indent == 0.0
+}
+
+test "wide numbers push their text right" {
+    let d = laid("1. x\n100000. y", 400.0)
+    assert d.lines[0].shaped.indent == 22.5
+    assert d.lines[1].shaped.indent == 7.0 * 7.5 + 6.0
+}
+
+test "fences fold away until the caret is in the block" {
+    let text = "a\n```rust\nlet x\n```\nb"
+    let shut = laid(text, 400.0)
+    assert shut.lines[1].text_hidden && shut.lines[3].text_hidden
+    assert shut.code.len() == 1
+    assert shut.code[0].label == .Some("rust")
+    assert shut.resting == shut.height
+    let open = laid(text, 400.0, .Some(14))
+    assert !open.lines[1].text_hidden
+    assert open.height > shut.height
+    assert std.f32.abs(open.resting - shut.height) < 0.01
+    // The closing fence is folded at the block's lower edge: a click there goes to its end.
+    assert shut.offset_at(0.0, shut.lines[3].y + 1.0) == text.len() - 2
+}
+
+test "lines keep their place on screen when others appear above" {
+    let before = laid("one\ntwo", 400.0)
+    let two = before.lines[1].y
+    let after = laid("one\nnew\ntwo", 400.0, .None, before)
+    assert after.lines[0].shift == 0.0
+    assert after.lines[1].shift == 0.0
+    assert after.lines[2].y + after.lines[2].shift == two
+}
+
+test "styled runs cover the line and skip the hidden marker" {
+    let d = laid("- a **bold** b", 400.0)
+    let runs = d.lines[0].shaped.runs
+    assert runs[0].start == 2
+    assert runs[runs.len() - 1].end == 14
+    let bold: u64 = 0
+    for r in runs {
+        if r.face == FACE_BOLD && r.tone == .Text { bold += r.end - r.start }
+    }
+    assert bold == 4
+}
+
+test "what the calculator skips is dim" {
+    let dims: fn(str) -> Vec<markdown.Range> = { text => calc_dim_ranges(text, markdown.Range.new(0, text.len())) }
+    assert dims("Rent: 1200 // monthly") == [markdown.Range.new(0, 5), markdown.Range.new(11, 21)]
+    assert dims("\"two\" 2 + 2") == [markdown.Range.new(0, 5)]
+    assert dims("x = 3") == []
+    assert dims("http://a") == []
+}
