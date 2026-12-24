@@ -339,7 +339,7 @@ priv fn screen_of(host: u64, around: prefs.Frame) -> prefs.Frame needs { ui.Wind
     prefs.Frame { x: around.x - 4000.0, y: around.y - 4000.0, w: 8000.0 + around.w, h: 8000.0 + around.h }
 }
 
-priv fn Stage.give_focus(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+priv fn Stage.give_focus(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, desk.Host } {
     let .Some((win, turns)) = s.focus else { return }
     if !r.is_open(win) { return }
     if turns > 0 {
@@ -347,6 +347,8 @@ priv fn Stage.give_focus(mut s: Stage, mut r: ui.app.Runner<Win, Msg>) needs { u
         return
     }
     s.focus = .None
+    // `ui` gives a window the keyboard when it appears, not when a dialog or another app had it.
+    if !s.staged && s.app.visible && r.window(win) is .Some(info) && !info.focused { desk.Host.focus(r.window_handle(win)) }
     let _ = r.send(mut s, win, Msg.Paper, { mut s, move m, mut cmds =>
         if m is .Paper { cmds.focus(ui.key("paper")) } else { s.inbox.push(m) }
     })

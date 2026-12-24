@@ -8,6 +8,12 @@ out=docs/screenshots
 failed=0
 
 say() { osascript -e "tell application \"System Events\" to $1"; }
+# At a fast typist's pace: `ui` keeps 16 texts between two frames and loses the rest, which only a
+# burst from a script can reach.
+type_in() {
+  osascript -e 'on run argv' -e 'tell application "System Events"' -e 'repeat with c in characters of item 1 of argv' \
+    -e 'keystroke c' -e 'delay 0.01' -e 'end repeat' -e 'end tell' -e 'end run' "$1"
+}
 windows() { osascript -e 'tell application "System Events" to count windows of (first process whose unix id is '"$pid"')'; }
 shot() { screencapture -x "$out/$1.png"; }
 check() { # name, command...
@@ -27,15 +33,15 @@ echo "windows: $(windows)"
 
 say 'keystroke "n" using command down'
 sleep 1
-say 'keystroke "2400 * 3"'
+type_in "2400 * 3"
 sleep 1
 say 'key code 36'
-say 'keystroke "100 - 950"'
+type_in "100 - 950"
 say 'key code 36'
 line="The quick brown fox jumps over the lazy dog, 0123456789 times."
-say "keystroke \"$line\""
+type_in "$line"
 say 'key code 36'
-say "keystroke \"$line\""
+type_in "$line"
 say 'keystroke "s" using {command down, control down}'
 sleep 1
 shot blood
@@ -54,7 +60,7 @@ check "a picture can be pasted" sh -c "find '$home' -name '*.png' | grep -q ."
 
 say 'keystroke "k" using command down'
 sleep 1
-say 'keystroke "image"'
+type_in "image"
 sleep 1
 say 'key code 36'
 sleep 3
@@ -79,6 +85,17 @@ shot panel
 check "settings opens a window" test "$(windows)" -gt "$shown"
 say 'key code 53'
 sleep 1
+type_in "after settings"
+sleep 2
+check "and gives the keyboard back" note_has "after settings"
+
+osascript -e 'tell application "Finder" to activate'
+sleep 1
+say 'keystroke "n" using {command down, control down}'
+sleep 1
+type_in "after Finder"
+sleep 2
+check "the shortcut takes the keyboard from another app" note_has "after Finder"
 
 osascript -e 'tell application "System Events" to tell (first process whose unix id is '"$pid"') to click menu bar item 1 of menu bar 2' >/dev/null &
 sleep 3

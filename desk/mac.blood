@@ -179,6 +179,7 @@ pub extern service Mac {
     @objc("addSubview:positioned:relativeTo:") fn add_view(root: cocoa.Obj, v: cocoa.Obj, place: i64, to: Option<cocoa.Obj>);
     @objc_class("NSEvent") fn event_class() -> cocoa.Obj;
     @objc("mouseLocation") fn mouse(cls: cocoa.Obj) -> Spot;
+    @objc("makeKeyAndOrderFront:") fn make_key(window: cocoa.Obj, from: Option<cocoa.Obj>);
     @objc("frame") fn frame(window: cocoa.Obj) -> Box;
 }
 

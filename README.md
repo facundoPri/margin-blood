@@ -46,7 +46,7 @@ Everything here is Margin's; its [README](https://github.com/facundoPri/margin#r
 - Changing a list item's indent by dragging keeps the caret where it was in the text below it. In Margin 0.4.2 it can end up past the end of the note.
 
 ## Status
-A first version. The logic has tests, and the app is drawn and checked without a screen on Linux. The macOS side (Metal, the glass, the menu bar, the shortcut) is newer and less tried.
+A first version. Every push runs the tests on Linux and macOS, then [uses the built app](scripts/try-mac.sh) on macOS 15 and 26: it types, pastes a picture, splatters, opens Settings and a file dialog, and hides and shows it with the shortcut. Dropping files on the window and the trackpad swipe have not been tried by anyone yet.
 
 ## Build
 You need [Blood](https://github.com/anomalyco/blood) 0.0.21, and on macOS 13 or later the Xcode Command Line Tools.

@@ -35,6 +35,8 @@ pub service Host {
     fn to_png(from: view str, to: view str) -> bool;
     /// Lets files be dropped on the window.
     fn accept_drops(d: Desk, ui_host: u64);
+    /// Gives the window the keyboard.
+    fn focus(ui_host: u64);
     /// Whether the pointer is off the window.
     fn pointer_left(ui_host: u64) -> bool;
     /// Asks for `url`. The body comes as an event, empty if it failed.
@@ -106,6 +108,10 @@ pub layer Host.Live: Host needs { cocoa.Objc, Mac } {
         if !(std.os.target() is .MacOs) { return }
         let .Some(agent) = d.agent else { return }
         cocoa.pooled({ => accept_drops(agent, ui_host) })
+    }
+    fn focus(ui_host: u64) {
+        if !(std.os.target() is .MacOs) { return }
+        if Mac.window(ui_host) is .Some(window) { Mac.make_key(window, .None) }
     }
     fn pointer_left(ui_host: u64) -> bool {
         if !(std.os.target() is .MacOs) { return false }

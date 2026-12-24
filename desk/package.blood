@@ -89,6 +89,7 @@ Package {
             "itemWithTag:",
             "length",
             "mainQueue",
+            "makeKeyAndOrderFront:",
             "menu",
             "mouseLocation",
             "new",
