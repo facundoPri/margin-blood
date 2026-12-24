@@ -1,0 +1,107 @@
+/// `YYYYMMDD-HHMMSS` note ids in local time.
+namespace notes
+
+priv const DAY: i64 = 86_400
+/// The seconds a nanosecond `Timestamp` can hold (years 1677 to 2262), less a day of slack.
+priv const MAX_SECONDS: i64 = 9_223_286_000
+
+@derive(Copy, Eq, Show)
+priv struct Civil {
+    year: i64
+    month: i64
+    day: i64
+    hour: i64
+    minute: i64
+    second: i64
+}
+
+priv fn clamp_seconds(secs: i64) -> i64 { std.num.max(std.num.min(secs, MAX_SECONDS), -MAX_SECONDS) }
+
+priv fn at_seconds(secs: i64) -> std.time.Timestamp { std.time.Timestamp { ns: clamp_seconds(secs) * 1_000_000_000 } }
+
+/// Seconds east of UTC at `secs`; 0 when the local zone is unavailable.
+priv fn zone_offset(secs: i64) -> i64 needs { std.sys.Clock } { std.sys.Clock.zone_offset(at_seconds(secs)) ?? 0 }
+
+/// `t` as a local-time `YYYYMMDD-HHMMSS` (UTC if the local zone is unavailable).
+pub fn local_timestamp(t: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    let secs = std.i64.div_floor(t.ns, 1_000_000_000)
+    let f = utc_fields(secs + zone_offset(secs))
+    let out = std.text.with_capacity(15)
+    push_padded(mut out, f.year, 4)
+    push_padded(mut out, f.month, 2)
+    push_padded(mut out, f.day, 2)
+    out.push("-")
+    push_padded(mut out, f.hour, 2)
+    push_padded(mut out, f.minute, 2)
+    push_padded(mut out, f.second, 2)
+    out
+}
+
+priv fn push_padded(mut out: str, n: i64, width: u64) { out.push_u64_pad_start(n.to_u64(), width, std.text.Char(48)) }
+
+/// The number written by `s[from..to]`; `.None` unless every byte is a digit.
+priv fn number(s: str, from: u64, to: u64) -> Option<i64> {
+    if to > s.len() { return .None }
+    let n: i64 = 0
+    for i in from..to {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_i64()
+    }
+    .Some(n)
+}
+
+/// The local time encoded in an id `YYYYMMDD-HHMMSS[-n]`; `.None` for other names.
+pub fn parse_timestamp(stem: str) -> Option<std.time.Timestamp> needs { std.sys.Clock } {
+    if stem.len() < 15 || stem.byte(8) != '-' { return .None }
+    if stem.len() > 15 {
+        if stem.byte(15) != '-' || stem.len() == 16 { return .None }
+        for i in 16..stem.len() { if stem.byte(i) < '0' || stem.byte(i) > '9' { return .None } }
+    }
+    let f = Civil {
+        year: number(stem, 0, 4)?
+        month: number(stem, 4, 6)?
+        day: number(stem, 6, 8)?
+        hour: number(stem, 9, 11)?
+        minute: number(stem, 11, 13)?
+        second: number(stem, 13, 15)?
+    }
+    let valid = f.month >= 1 && f.month <= 12 && f.day >= 1 && f.day <= 31 && f.hour < 24 && f.minute < 60 && f.second < 61
+    if !valid { return .None }
+    // Local to UTC: guess with the offset at the same UTC time, then correct once.
+    let local = days_from_civil(f) * DAY + f.hour * 3600 + f.minute * 60 + f.second
+    let guess = local - zone_offset(local)
+    .Some(at_seconds(local - zone_offset(guess)))
+}
+
+/// Days from 1970-01-01 (Howard Hinnant's `days_from_civil`). A day past the month's end runs into
+/// the next month, as `mktime` has it.
+priv fn days_from_civil(f: Civil) -> i64 {
+    let y = if f.month <= 2 { f.year - 1 } else { f.year }
+    let era = std.i64.div_floor(y, 400)
+    let yoe = y - era * 400
+    let mp = if f.month > 2 { f.month - 3 } else { f.month + 9 }
+    let doy = (153 * mp + 2) / 5 + f.day - 1
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+/// Civil UTC fields for Unix seconds (Howard Hinnant's `civil_from_days`).
+priv fn utc_fields(secs: i64) -> Civil {
+    let days = std.i64.div_floor(secs, DAY)
+    let rem = secs - days * DAY
+    let z = days + 719_468
+    let era = std.i64.div_floor(z, 146_097)
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    Civil {
+        year: yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+        month
+        day: doy - (153 * mp + 2) / 5 + 1
+        hour: rem / 3600
+        minute: rem % 3600 / 60
+        second: rem % 60
+    }
+}

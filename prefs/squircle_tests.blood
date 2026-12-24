@@ -1,0 +1,81 @@
+namespace prefs
+
+priv fn path_points(segments: [Segment]) -> Vec<PathPoint> {
+    let out: Vec<PathPoint> = []
+    for segment in segments {
+        match segment {
+            .MoveTo(p) | .LineTo(p) => out.push(p),
+            .CubicTo { ctrl1, ctrl2, to } => {
+                out.push(ctrl1)
+                out.push(ctrl2)
+                out.push(to)
+            },
+            .Close => {},
+        }
+    }
+    out
+}
+
+priv fn cubic_count(segments: [Segment]) -> u64 {
+    let n: u64 = 0
+    for segment in segments {
+        if segment is .CubicTo { .. } { n += 1 }
+    }
+    n
+}
+
+priv fn close(a: f32, b: f32) -> bool { (a - b).abs() < 0.001 }
+
+test "the outline stays inside and touches every edge" {
+    let min = PathPoint { x: 1000.0, y: 1000.0 }
+    let max = PathPoint { x: -1000.0, y: -1000.0 }
+    for p in path_points(squircle(10.0, 20.0, 14.0, 14.0, 4.0)) {
+        min = PathPoint { x: min.x.min(p.x), y: min.y.min(p.y) }
+        max = PathPoint { x: max.x.max(p.x), y: max.y.max(p.y) }
+    }
+    assert close(min.x, 10.0) && close(max.x, 24.0)
+    assert close(min.y, 20.0) && close(max.y, 34.0)
+}
+
+priv fn has_point(points: [PathPoint], x: f32, y: f32) -> bool {
+    for p in points {
+        if close(p.x, x) && close(p.y, y) { return true }
+    }
+    false
+}
+
+test "the outline is symmetric about both axes" {
+    let points = path_points(squircle(0.0, 0.0, 30.0, 20.0, 5.0))
+    for p in points {
+        assert has_point(points, 30.0 - p.x, p.y)
+        assert has_point(points, p.x, 20.0 - p.y)
+    }
+}
+
+test "corners span the continuous extent" {
+    let segs = squircle(0.0, 0.0, 100.0, 100.0, 10.0)
+    assert segs[0] == .MoveTo(PathPoint { x: CORNER_EXTENT * 10.0, y: 0.0 })
+    assert segs[1] == .LineTo(PathPoint { x: 100.0 - CORNER_EXTENT * 10.0, y: 0.0 })
+    // The top-right corner ends on the right edge, extent below the top.
+    assert segs[4] is .CubicTo { to, .. } && close(to.x, 100.0) && close(to.y, CORNER_EXTENT * 10.0)
+    // Three cubics per corner.
+    assert cubic_count(segs) == 12
+    assert segs[segs.len() - 1] is .Close
+}
+
+test "degenerate radii clamp" {
+    assert clamp_radius(14.0, 14.0, -3.0) == 0.0
+    assert close(clamp_radius(14.0, 10.0, 100.0), 5.0 / CORNER_EXTENT)
+    assert clamp_radius(0.0, 10.0, 4.0) == 0.0
+    // Radius 0 is a plain rectangle: four corners, four edges.
+    let square = squircle(0.0, 0.0, 8.0, 8.0, 0.0)
+    assert cubic_count(square) == 0
+    assert path_points(square).len() == 5
+    // A huge radius makes corners meet in the middle of the short side.
+    let pill = path_points(squircle(0.0, 0.0, 40.0, 10.0, 1000.0))
+    assert close(pill[0].x, 5.0)
+    for p in pill {
+        assert p.x >= -0.001 && p.x <= 40.001
+        assert p.y >= -0.001 && p.y <= 10.001
+    }
+}

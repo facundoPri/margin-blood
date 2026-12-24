@@ -1,0 +1,142 @@
+/// Search tests, ported one for one from the Rust crate's.
+namespace notes
+
+priv fn item(title: view str, body: view str) -> SearchItem { SearchItem { title, body } }
+
+priv fn ranked(query: str, items: [SearchItem]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for h in search(query, items) { out.push(h.index) }
+    out
+}
+
+priv fn search_all(query: str, titles: Vec<str>, bodies: Vec<str>) -> Vec<SearchHit> {
+    let list: Vec<SearchItem> = []
+    for i in 0..titles.len() {
+        if titles.get_view(i) is .Some(title) && bodies.get_view(i) is .Some(body) { list.push(item(title, body)) }
+    }
+    search(query, list)
+}
+
+test "empty query returns all in order" {
+    let list = [item("b", ""), item("a", ""), item("c", "")]
+    assert ranked("", list) == [0, 1, 2]
+    assert ranked("   ", list) == [0, 1, 2]
+    for h in search("", list) { assert h.snippet is .None && h.title_matches.is_empty() }
+}
+
+test "non matching items are excluded" {
+    assert ranked("zzz", [item("apple", "pie"), item("banana", "split")]).is_empty()
+}
+
+test "search is case insensitive" {
+    assert ranked("GROC", [item("other", ""), item("groceries", "")]) == [1]
+    assert ranked("über", [item("ÜBER notes", "")]) == [0]
+}
+
+test "title prefix ranks first" {
+    assert ranked("gro", [item("My groceries", ""), item("Grocery list", ""), item("go ride on", "")]) == [1, 0, 2]
+}
+
+test "exact query prefix beats fuzzy word starts" {
+    assert ranked("ab", [item("a big cat", ""), item("abacus", "")]) == [1, 0]
+}
+
+test "title match beats body match" {
+    assert ranked("rent", [item("Notes", "pay the rent today"), item("Rent", "")]) == [1, 0]
+}
+
+test "contiguous beats scattered" {
+    assert ranked("abc", [item("a xx b xx c", ""), item("xabcx", "")]) == [1, 0]
+}
+
+test "word start beats mid word" {
+    assert ranked("log", [item("Blog ideas", ""), item("Daily log", "")]) == [1, 0]
+}
+
+test "camel case humps are word starts" {
+    assert ranked("ms", [item("homes", ""), item("MySql", "")]) == [1, 0]
+}
+
+test "ties keep input order" {
+    assert ranked("note", [item("note", ""), item("note", ""), item("note", "")]) == [0, 1, 2]
+}
+
+test "title matches are char indices" {
+    let hits = search("not", [item("Über notes", "")])
+    assert hits[0].title_matches == [5, 6, 7]
+    assert hits[0].snippet is .None
+}
+
+test "fuzzy title matches pick best alignment" {
+    // Greedy leftmost matching would highlight chars 0, 2, 4; the whole word `abc` is better.
+    assert search("abc", [item("a_bxc abc", "")])[0].title_matches == [6, 7, 8]
+}
+
+test "body only match has snippet around match" {
+    let hits = search("invoice", [item("Work", "line one\nsend the invoice to Bob\nline three")])
+    assert hits.len() == 1
+    assert hits[0].title_matches.is_empty()
+    assert hits[0].snippet == .Some("send the invoice to Bob")
+}
+
+test "snippet is single line and bounded" {
+    let body = "${std.text.repeat("x", 200)} needle ${std.text.repeat("y", 200)}"
+    let .Some(snippet) = search("needle", [item("t", body)])[0].snippet.clone() else { assert false; return }
+    assert snippet.contains("needle")
+    assert snippet.starts_with("…") && snippet.ends_with("…")
+    assert std.text.char_count(snippet) <= 62
+    assert !snippet.contains("\n")
+}
+
+test "snippet near line end keeps context before" {
+    let body = "${std.text.repeat("x", 100)} needle"
+    let .Some(snippet) = search("needle", [item("t", body)])[0].snippet.clone() else { assert false; return }
+    assert snippet.ends_with("needle")
+    assert std.text.char_count(snippet) == 61
+}
+
+test "snippet with unicode body" {
+    assert search("café", [item("t", "日本語 then café au lait")])[0].snippet == .Some("日本語 then café au lait")
+}
+
+test "multi term query requires all terms in any order" {
+    assert ranked("milk buy", [item("buy milk", ""), item("milk shake", ""), item("buy bread", "")]) == [0]
+}
+
+test "terms can split between title and body" {
+    let hits = search("trip paris", [item("Trip plan", "flights to Paris on Friday")])
+    assert hits.len() == 1
+    assert hits[0].title_matches == [0, 1, 2, 3]
+    assert hits[0].snippet == .Some("flights to Paris on Friday")
+}
+
+test "compact fuzzy body match within a line" {
+    assert ranked("mtg", [item("x", "team meeting at 3")]) == [0]
+}
+
+test "scattered body letters do not match" {
+    assert ranked("mtg", [item("x", "maybe\nthe\ngarden needs water after the long hot summer")]).is_empty()
+}
+
+test "body substring beats scattered title" {
+    assert ranked("rent", [item("Recipes for dinner tonight", ""), item("x", "the rent")]) == [1, 0]
+}
+
+test "search is fast for a thousand large notes" {
+    let filler = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor\n"
+    let plain = std.text.repeat(filler, 5000 / filler.len())
+    let titles: Vec<str> = []
+    let bodies: Vec<str> = []
+    for i: u64 in 0..1000 {
+        titles.push("Note number $i")
+        bodies.push(if i % 100 == 0 { "${plain}the quarterly budget review" } else { plain.clone() })
+    }
+    provide { std.sys.Clock.Live } {
+        let started = std.sys.Clock.now()
+        let hits = search_all("budget", titles, bodies)
+        let elapsed = std.sys.Clock.now() - started
+        assert hits.len() == 10
+        // Coarse bound that holds in unoptimized test builds.
+        assert elapsed < 2_000_000_000
+    }
+}

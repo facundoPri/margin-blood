@@ -1,0 +1,436 @@
+//! The global toggle shortcut: its spec syntax (`"ctrl+cmd+KeyN"`), how macOS
+//! shows it, the rules a recorded shortcut must pass ([[Hotkey.validate]]), and
+//! swapping one for another ([[replace_hotkey]]). Registering with Carbon is the
+//! app's part, behind [[Registrar]].
+
+namespace prefs
+
+@derive(Copy, Eq, Show)
+pub struct Modifiers {
+    pub control: bool = false
+    pub option: bool = false
+    pub shift: bool = false
+    pub command: bool = false
+}
+
+/// Carbon's flags for the modifiers, for `RegisterEventHotKey`.
+pub fn Modifiers.carbon(m: Modifiers) -> u32 {
+    (if m.command { 0x100u32 } else { 0 })
+        | (if m.shift { 0x200u32 } else { 0 })
+        | (if m.option { 0x800u32 } else { 0 })
+        | (if m.control { 0x1000u32 } else { 0 })
+}
+
+/// The macOS glyphs, always in ⌃⌥⇧⌘ order.
+pub fn Modifiers.glyphs(m: Modifiers) -> str {
+    let s: str = ""
+    if m.control { s.push("⌃") }
+    if m.option { s.push("⌥") }
+    if m.shift { s.push("⇧") }
+    if m.command { s.push("⌘") }
+    s
+}
+
+@derive(Copy, Eq, Show)
+pub struct Hotkey {
+    pub mods: Modifiers
+    pub key: Key
+}
+
+/// Parses a `global-hotkey` spec such as `"ctrl+cmd+KeyN"` or `"alt+Space"`:
+/// modifiers in any order, then one key.
+pub fn Hotkey.parse(spec: str) -> Option<Hotkey> {
+    let mods = Modifiers {}
+    let parts = spec.split("+")
+    if parts.len() == 1 { return .Some(Hotkey { mods, key: Key.parse(spec)? }) }
+    let key: Option<Key> = .None
+    for part in parts {
+        let token = part.trim()
+        // Nothing may follow the key.
+        if token == "" || key is .Some(_) { return .None }
+        match token.ascii_lower_str() {
+            "option" | "alt" => { mods.option = true },
+            "control" | "ctrl" => { mods.control = true },
+            "command" | "cmd" | "super" | "meta" => { mods.command = true },
+            "commandorcontrol" | "commandorctrl" | "cmdorctrl" | "cmdorcontrol" => { mods.command = true },
+            "shift" => { mods.shift = true },
+            _ => { key = .Some(Key.parse(token)?) },
+        }
+    }
+    .Some(Hotkey { mods, key: key? })
+}
+
+/// The spec Margin writes: modifiers in macOS order (`ctrl+alt+shift+cmd+`) and
+/// the key's name, e.g. `"ctrl+cmd+KeyN"`.
+pub fn Hotkey.canonical(hotkey: Hotkey) -> str {
+    let s: str = ""
+    if hotkey.mods.control { s.push("ctrl+") }
+    if hotkey.mods.option { s.push("alt+") }
+    if hotkey.mods.shift { s.push("shift+") }
+    if hotkey.mods.command { s.push("cmd+") }
+    s.push(hotkey.key.name())
+    s
+}
+
+/// A number no other hotkey has, for Carbon's `EventHotKeyID`.
+pub fn Hotkey.id(hotkey: Hotkey) -> u32 { hotkey.mods.carbon() << 8 | hotkey.key.index }
+
+/// A hotkey as menus show it: modifier flags plus an AppKit key equivalent.
+@derive(Eq, Show)
+pub struct MenuShortcut {
+    pub mods: Modifiers
+    /// `NSMenuItem.keyEquivalent`: lowercase character, or an AppKit function-key code.
+    pub key_equivalent: str
+    /// Human-readable key, e.g. `"N"`, `"Space"`, `"F5"`, `"↩"`.
+    pub key_label: str
+}
+
+/// The macOS glyph form, e.g. `"⌃⌘N"`.
+pub fn MenuShortcut.label(shortcut: MenuShortcut) -> str { "${shortcut.mods.glyphs()}${shortcut.key_label}" }
+
+/// Converts a hotkey spec into its menu form; `.None` when the spec is invalid
+/// or its key has no AppKit key equivalent.
+pub fn menu_shortcut(spec: str) -> Option<MenuShortcut> {
+    let hotkey = Hotkey.parse(spec)?
+    let (key_equivalent, key_label) = hotkey.key.menu_form()?
+    .Some(MenuShortcut { mods: hotkey.mods, key_equivalent, key_label })
+}
+
+/// `(NSMenuItem key equivalent, display label)` for a physical key.
+pub fn Key.menu_form(key: Key) -> Option<(str, str)> {
+    let name = key.name()
+    if name.starts_with("Key") && name.len == 4 { 
+        let letter = name[3..].clone()
+        return .Some((letter.ascii_lower_str(), letter))
+    }
+    if name.starts_with("Digit") { 
+        let digit = name[5..].clone()
+        return .Some((digit.clone(), digit))
+    }
+    if function_number(name, 'F') is .Some(n) {
+        // NSF1FunctionKey = 0xF704, consecutive through F35.
+        let equivalent: str = ""
+        equivalent.push_scalar(0xF704 + n - 1)
+        return .Some((equivalent, name))
+    }
+    match name {
+        "Space" => .Some((" ", "Space")),
+        "Enter" => .Some(("\r", "↩")),
+        "Tab" => .Some(("\t", "⇥")),
+        "Escape" => .Some(("\u{1b}", "⎋")),
+        "Backspace" => .Some(("\u{8}", "⌫")),
+        "Delete" => .Some(("\u{7f}", "⌦")),
+        "ArrowUp" => .Some(("\u{F700}", "↑")),
+        "ArrowDown" => .Some(("\u{F701}", "↓")),
+        "ArrowLeft" => .Some(("\u{F702}", "←")),
+        "ArrowRight" => .Some(("\u{F703}", "→")),
+        "Minus" => .Some(("-", "-")),
+        "Equal" => .Some(("=", "=")),
+        "BracketLeft" => .Some(("[", "[")),
+        "BracketRight" => .Some(("]", "]")),
+        "Backslash" => .Some(("\\", "\\")),
+        "Semicolon" => .Some((";", ";")),
+        "Quote" => .Some(("'", "'")),
+        "Comma" => .Some((",", ",")),
+        "Period" => .Some((".", ".")),
+        "Slash" => .Some(("/", "/")),
+        "Backquote" => .Some(("`", "`")),
+        _ => .None,
+    }
+}
+
+/// The number of a function key's name (`F5`, written with `letter`), 1–35.
+priv fn function_number(name: str, letter: u8) -> Option<u32> {
+    if name.len < 2 || name.len > 3 || name.byte(0) != letter { return .None }
+    let n: Option<u64> = try std.text.parse_u64(name[1..])
+    if n is .Some(number) && number >= 1 && number <= 35 { .Some(number.to_u32()) } else { .None }
+}
+
+/// `spec` as macOS shows it (`"⌃⌘N"`), as close as it gets for a spec without a
+/// menu form.
+pub fn hotkey_label(spec: str) -> str {
+    if menu_shortcut(spec) is .Some(shortcut) { return shortcut.label() }
+    glyph_label(spec)
+}
+
+/// `"ctrl+cmd+KeyN"` → `"⌃⌘N"`, part by part and whether or not it parses.
+priv fn glyph_label(spec: str) -> str {
+    let s: str = ""
+    for part in spec.split("+") {
+        match part.ascii_lower_str() {
+            "ctrl" | "control" => s.push("⌃"),
+            "cmd" | "super" | "command" | "meta" => s.push("⌘"),
+            "alt" | "option" => s.push("⌥"),
+            "shift" => s.push("⇧"),
+            "space" => s.push("Space"),
+            _ => {
+                if part.starts_with("Key") {
+                    s.push(part[3..])
+                } else if part.starts_with("Digit") {
+                    s.push(part[5..])
+                } else {
+                    s.push(part)
+                }
+            },
+        }
+    }
+    s
+}
+
+/// A key pressed in the window: what the key types without its modifiers
+/// (`"p"`, `"up"`, `"space"`), and the modifiers held.
+@derive(Eq, Show)
+pub struct Keystroke {
+    pub mods: Modifiers
+    pub function: bool = false
+    pub key: str
+}
+
+/// Parses the keymap's syntax: `cmd-shift-p`, `ctrl-up`, `cmd--`. A lone
+/// modifier is a key of its own.
+pub fn Keystroke.parse(source: str) -> Option<Keystroke> {
+    let mods = Modifiers {}
+    let function = false
+    let key: Option<str> = .None
+    let parts = source.split("-")
+    for i in 0..parts.len() {
+        match parts[i].ascii_lower_str() {
+            "ctrl" => { mods.control = true },
+            "alt" => { mods.option = true },
+            "shift" => { mods.shift = true },
+            "cmd" | "super" | "win" | "secondary" => { mods.command = true },
+            "fn" => { function = true },
+            lower => {
+                if i + 1 < parts.len() {
+                    // Only the `-` key itself has anything after it.
+                    if parts[i + 1] != "" || !source.ends_with("-") { return .None }
+                    return .Some(Keystroke { mods, function, key: "-" })
+                }
+                // A capital is that letter with shift.
+                if parts[i].len == 1 && parts[i] != lower { mods.shift = true }
+                key = .Some(lower)
+            },
+        }
+    }
+    if key is .Some(name) { return .Some(Keystroke { mods, function, key: name.clone() }) }
+    if mods.shift { return .Some(Keystroke { mods: Modifiers { shift: false, ..mods }, function, key: "shift" }) }
+    if mods.control { return .Some(Keystroke { mods: Modifiers { control: false, ..mods }, function, key: "control" }) }
+    if mods.option { return .Some(Keystroke { mods: Modifiers { option: false, ..mods }, function, key: "alt" }) }
+    if mods.command { return .Some(Keystroke { mods: Modifiers { command: false, ..mods }, function, key: "platform" }) }
+    if function { .Some(Keystroke { mods, function: false, key: "function" }) } else { .None }
+}
+
+/// The hotkey for a key pressed in the window, or a key binding, e.g.
+/// `cmd-shift-p` → `shift+cmd+KeyP`. `.None` for a bare modifier or a key that
+/// can't be a global shortcut. Shifted symbols are mapped back to their
+/// US-layout key (`+` → ⇧=).
+pub fn Keystroke.hotkey(stroke: Keystroke) -> Option<Hotkey> {
+    let (name, shifted) = us_key(stroke.key)?
+    let mods = Modifiers { shift: stroke.mods.shift || shifted, ..stroke.mods }
+    .Some(Hotkey { mods, key: Key.parse(name)? })
+}
+
+/// The physical key typing `key` on a US layout, and whether that takes ⇧.
+priv fn us_key(key: str) -> Option<(str, bool)> {
+    if is_letter_or_digit(key) { return .Some((key.clone(), false)) }
+    if function_number(key, 'f') is .Some(n) {
+        return if n <= 20 { .Some((key.clone(), false)) } else { .None }
+    }
+    match key {
+        "space" => .Some(("Space", false)),
+        "enter" => .Some(("Enter", false)),
+        "tab" => .Some(("Tab", false)),
+        "backspace" => .Some(("Backspace", false)),
+        "delete" => .Some(("Delete", false)),
+        "escape" => .Some(("Escape", false)),
+        "up" => .Some(("ArrowUp", false)),
+        "down" => .Some(("ArrowDown", false)),
+        "left" => .Some(("ArrowLeft", false)),
+        "right" => .Some(("ArrowRight", false)),
+        "home" => .Some(("Home", false)),
+        "end" => .Some(("End", false)),
+        "pageup" => .Some(("PageUp", false)),
+        "pagedown" => .Some(("PageDown", false)),
+        "-" => .Some(("Minus", false)),
+        "=" => .Some(("Equal", false)),
+        "[" => .Some(("BracketLeft", false)),
+        "]" => .Some(("BracketRight", false)),
+        "\\" => .Some(("Backslash", false)),
+        ";" => .Some(("Semicolon", false)),
+        "'" => .Some(("Quote", false)),
+        "," => .Some(("Comma", false)),
+        "." => .Some(("Period", false)),
+        "/" => .Some(("Slash", false)),
+        "`" => .Some(("Backquote", false)),
+        "~" => .Some(("Backquote", true)),
+        "!" => .Some(("Digit1", true)),
+        "@" => .Some(("Digit2", true)),
+        "#" => .Some(("Digit3", true)),
+        "$$" => .Some(("Digit4", true)),
+        "%" => .Some(("Digit5", true)),
+        "^" => .Some(("Digit6", true)),
+        "&" => .Some(("Digit7", true)),
+        "*" => .Some(("Digit8", true)),
+        "(" => .Some(("Digit9", true)),
+        ")" => .Some(("Digit0", true)),
+        "_" => .Some(("Minus", true)),
+        "+" => .Some(("Equal", true)),
+        "{" => .Some(("BracketLeft", true)),
+        "}" => .Some(("BracketRight", true)),
+        "|" => .Some(("Backslash", true)),
+        ":" => .Some(("Semicolon", true)),
+        "\"" => .Some(("Quote", true)),
+        "<" => .Some(("Comma", true)),
+        ">" => .Some(("Period", true)),
+        "?" => .Some(("Slash", true)),
+        _ => .None,
+    }
+}
+
+priv fn is_letter_or_digit(key: str) -> bool {
+    if key.len != 1 { return false }
+    let b = key.byte(0)
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+/// Chords macOS (or nearly every app) already uses; a global hotkey would
+/// take them away everywhere.
+pub const SYSTEM_CHORDS: [str; 39] = [
+    "cmd+Space",
+    "ctrl+Space",
+    "alt+cmd+Space",
+    "ctrl+cmd+Space",
+    "cmd+Tab",
+    "shift+cmd+Tab",
+    "cmd+Backquote",
+    "cmd+KeyQ",
+    "cmd+KeyW",
+    "cmd+KeyH",
+    "alt+cmd+KeyH",
+    "cmd+KeyM",
+    "alt+cmd+Escape",
+    "ctrl+cmd+KeyQ",
+    "shift+cmd+KeyQ",
+    "shift+cmd+Digit3",
+    "shift+cmd+Digit4",
+    "shift+cmd+Digit5",
+    "ctrl+shift+cmd+Digit3",
+    "ctrl+shift+cmd+Digit4",
+    "ctrl+ArrowUp",
+    "ctrl+ArrowDown",
+    "ctrl+ArrowLeft",
+    "ctrl+ArrowRight",
+    "alt+cmd+KeyD",
+    "ctrl+cmd+KeyF",
+    "cmd+KeyA",
+    "cmd+KeyC",
+    "cmd+KeyV",
+    "cmd+KeyX",
+    "cmd+KeyZ",
+    "shift+cmd+KeyZ",
+    "cmd+KeyS",
+    "cmd+KeyO",
+    "cmd+KeyN",
+    "cmd+KeyT",
+    "cmd+KeyF",
+    "cmd+KeyP",
+    "cmd+Comma",
+]
+
+/// Why a shortcut cannot become the global hotkey.
+@derive(Eq, Show)
+pub enum HotkeyError {
+    /// A key that can't be registered.
+    Unsupported
+    /// Needs ⌘, ⌃ or ⌥ (⇧ alone would eat a typed character).
+    NeedsModifier
+    /// Margin uses this chord inside its window.
+    UsedByMargin { chord: str }
+    /// macOS or every app uses this chord.
+    UsedBySystem { chord: str }
+    /// Registration failed, e.g. another app holds the chord.
+    Unavailable { reason: str }
+}
+
+/// The sentence the Settings panel shows.
+pub fn HotkeyError.message(error: HotkeyError) -> str {
+    match error {
+        .Unsupported => "That key can’t be a global shortcut.",
+        .NeedsModifier => "Use ⌘, ⌃ or ⌥ with a key.",
+        .UsedByMargin { chord } => "$chord is already a Margin shortcut.",
+        .UsedBySystem { chord } => "$chord is taken by macOS.",
+        .Unavailable { reason } => "Couldn’t register it ($reason). Another app may use it.",
+    }
+}
+
+/// Checks that `spec` can be the global hotkey: it parses, uses ⌘, ⌃ or ⌥, and
+/// is neither one of Margin's own bindings (`in_app`, usually
+/// [[in_app_hotkeys]]) nor a system chord.
+pub fn Hotkey.validate(spec: str, in_app: [Hotkey]) -> Hotkey fails { HotkeyError } {
+    let .Some(hotkey) = Hotkey.parse(spec) else { fail HotkeyError.Unsupported }
+    let mods = hotkey.mods
+    if !mods.command && !mods.control && !mods.option { fail HotkeyError.NeedsModifier }
+    for used in in_app {
+        if used == hotkey { fail HotkeyError.UsedByMargin { chord: hotkey_label(hotkey.canonical()) } }
+    }
+    for system in SYSTEM_CHORDS {
+        if Hotkey.parse(system) == .Some(hotkey) {
+            fail HotkeyError.UsedBySystem { chord: hotkey_label(hotkey.canonical()) }
+        }
+    }
+    hotkey
+}
+
+/// Why the system refused a hotkey.
+pub struct RegisterError {
+    pub reason: str
+}
+
+/// Registers and unregisters system-wide hotkeys; a fake in tests.
+pub trait Registrar {
+    fn register(mut registrar: Self, hotkey: Hotkey) fails { RegisterError }
+    fn unregister(mut registrar: Self, hotkey: Hotkey) fails { RegisterError }
+}
+
+/// Makes `hotkey` the global hotkey in place of `current`: the new chord is
+/// registered first and the old one dropped only once that worked, so on failure
+/// the current one stays registered. Answers why the old one could not be
+/// released, if it could not: worth a line in the log, not a failure.
+pub fn replace_hotkey<R: Registrar>(mut registrar: R, mut current: Option<Hotkey>, hotkey: Hotkey) -> Option<str>
+    fails { HotkeyError } {
+    if current == .Some(hotkey) { return .None }
+    registrar.register(hotkey) catch {
+        RegisterError { reason } => fail HotkeyError.Unavailable { reason },
+    }
+    let old = current
+    current = .Some(hotkey)
+    let .Some(previous) = old else { return .None }
+    registrar.unregister(previous) catch { RegisterError { reason } => return .Some(reason) }
+    .None
+}
+
+/// The first note of a new library.
+pub fn welcome_text(hotkey_spec: str) -> str {
+    let hotkey = hotkey_label(hotkey_spec)
+    """
+    # Welcome to Margin
+
+    A floating scratchpad. Markdown styles as you type; math answers in the margin.
+
+    ## Try it
+    - [x] Press $hotkey anywhere to show or hide Margin
+    - [ ] Press ⌘N for a new note, ⌘[ and ⌘] (or swipe) to flip notes
+    - [ ] Press ⌘P to search every note
+
+    ## Math
+    price = 1200
+    price * 12
+    20% of 150
+    sum
+
+    ## Units and money
+    5 km in miles
+    100 USD in EUR
+
+    """
+}

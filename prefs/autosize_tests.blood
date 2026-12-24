@@ -1,0 +1,116 @@
+namespace prefs
+
+/// A state measured at `fit`, with `on`, nothing asked for.
+priv fn measured(on: bool, fit: f32) -> AutoSize { AutoSize.new(on).step(.Reflowed { fit }).0 }
+
+test "toggling on fits at once and off cancels" {
+    let (on, fits) = measured(false, 400.0).step(.Toggle)
+    assert on.on
+    assert fits == .Resize { height: 400.0 }
+    assert on.requested == .Some(400.0)
+
+    let (off, cancels) = on.step(.Toggle)
+    assert !off.on
+    assert cancels is .Cancel
+    assert off.requested is .None
+
+    // Before the first measurement there is nothing to fit to yet: the first
+    // measurement (`Opened`) does it.
+    let (early, waits) = AutoSize.new(false).step(.Toggle)
+    assert early.on
+    assert waits is .None
+    assert early.step(.Opened { fit: 300.0 }).1 == .Resize { height: 300.0 }
+}
+
+test "an edit that changes the height resizes only when on" {
+    let (grown, resizes) = measured(true, 300.0).step(.Edited { fit: 330.0 })
+    assert resizes == .Resize { height: 330.0 }
+    assert grown.on
+    // Same height: nothing to do.
+    assert grown.step(.Edited { fit: 330.0 }).1 is .None
+
+    let (next, action) = measured(false, 300.0).step(.Edited { fit: 330.0 })
+    assert action is .None
+    assert !next.on
+    assert next.requested is .None
+}
+
+test "a drop never resizes and becomes the baseline" {
+    for on in [false, true] {
+        let (next, action) = measured(on, 300.0).step(.Reflowed { fit: 270.0 })
+        assert action is .None
+        assert next.on == on
+        // The next edit compares with the drop's height, and follows the mode
+        // that was there.
+        assert next.step(.Edited { fit: 270.0 }).1 is .None
+        let expected: SizeAction = if on { .Resize { height: 300.0 } } else { .None }
+        assert next.step(.Edited { fit: 300.0 }).1 == expected
+    }
+}
+
+test "a shown note fits only when on" {
+    assert measured(true, 300.0).step(.Opened { fit: 500.0 }).1 == .Resize { height: 500.0 }
+    assert measured(false, 300.0).step(.Opened { fit: 500.0 }).1 is .None
+}
+
+test "a drag start or hiding cancels a queued resize and keeps the mode" {
+    let asked = measured(true, 300.0).step(.Edited { fit: 340.0 }).0
+    for event in [SizeEvent.DragStarted, SizeEvent.Hidden] {
+        let (next, action) = asked.step(event)
+        assert action is .Cancel
+        assert next.on
+        assert next.requested is .None
+    }
+}
+
+test "a manual height resize turns off and cancels until toggled" {
+    let asked = measured(true, 300.0).step(.Edited { fit: 340.0 }).0
+    let (off, cancels) = asked.step(.UserResized { height_changed: true })
+    assert !off.on
+    assert cancels is .Cancel
+    assert off.requested is .None
+    // Edits no longer resize; only Toggle turns it back on.
+    let (edited, action) = off.step(.Edited { fit: 380.0 })
+    assert action is .None
+    let (on, fits) = edited.step(.Toggle)
+    assert on.on
+    assert fits == .Resize { height: 380.0 }
+}
+
+test "a width-only resize changes nothing" {
+    for on in [false, true] {
+        let asked = measured(on, 300.0).step(.Edited { fit: 340.0 }).0
+        let (next, action) = asked.step(.UserResized { height_changed: false })
+        assert next == asked
+        assert action is .None
+    }
+}
+
+test "a programmatic resize keeps the mode and settles the request" {
+    let asked = measured(true, 300.0).step(.Edited { fit: 340.0 }).0
+    let (next, action) = asked.step(.ProgrammaticResized)
+    assert action is .None
+    assert next.on
+    assert next.requested is .None
+}
+
+test "a live resize decides who resized" {
+    let prev: (f32, f32) = (400.0, 300.0)
+    // AppKit says: the user drags an edge.
+    assert classify_resize(prev, (400.0, 360.0), .Some(true), .None) == .Some(.UserResized { height_changed: true })
+    assert classify_resize(prev, (460.0, 300.0), .Some(true), .None) == .Some(.UserResized { height_changed: false })
+    // Not in a live resize: a frame change Margin or AppKit made, even to a
+    // height nobody asked for (screen clamp, frame restore).
+    assert classify_resize(prev, (400.0, 360.0), .Some(false), .None) == .Some(.ProgrammaticResized)
+    // A queued auto-size landing during a live resize is still ours.
+    assert classify_resize(prev, (400.0, 340.0), .Some(true), .Some(340.0)) == .Some(.ProgrammaticResized)
+    // A move: nothing.
+    assert classify_resize(prev, (400.2, 300.3), .Some(true), .None) is .None
+}
+
+test "without AppKit the requested height decides" {
+    let prev: (f32, f32) = (400.0, 300.0)
+    assert classify_resize(prev, (400.0, 340.0), .None, .Some(340.0)) == .Some(.ProgrammaticResized)
+    assert classify_resize(prev, (400.0, 360.0), .None, .Some(340.0)) == .Some(.UserResized { height_changed: true })
+    assert classify_resize(prev, (480.0, 300.0), .None, .None) == .Some(.UserResized { height_changed: false })
+}

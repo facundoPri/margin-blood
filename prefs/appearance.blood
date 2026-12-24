@@ -1,0 +1,51 @@
+//! Which theme shows: the appearance chosen in Settings (System, Light or
+//! Dark, a theme for each, the accent source) resolved against what macOS
+//! says now (dark or light, the accent color, Reduce Transparency).
+//!
+//! Pure: the app holds the last [[Look]] and [[System]] and calls
+//! [[resolve_look]] again when either changes.
+
+namespace prefs
+
+/// What macOS says now. The field defaults stand in when there is no AppKit:
+/// dark, so the default theme is Margin's.
+@derive(Copy, Eq, Show)
+pub struct System {
+    /// The system appearance is dark (Dark, or Auto at night).
+    pub dark: bool = true
+    /// The macOS accent color in sRGB; `.None` when it cannot be read.
+    pub accent: Option<Hsl> = .None
+    /// Accessibility → Display → Reduce Transparency.
+    pub reduce_transparency: bool = false
+}
+
+/// The theme stored in `slot`, else that slot's default built-in (a theme
+/// deleted by hand from `settings.json`).
+pub fn slot_theme(look: Look, slot: Slot, builtins: [ThemeSpec], custom: [ThemeSpec]) -> ThemeSpec
+    requires builtins.len > 0 {
+    theme_named(look.theme(slot), builtins, custom)
+        ?? resolve_theme(slot.default_theme(), builtins, custom)
+}
+
+/// The theme to paint: the slot the appearance picks for `system`, with the
+/// macOS accent when chosen (and known) and an opaque material under Reduce
+/// Transparency. The result is only painted; it is never saved, so switching
+/// mode or accent never rewrites a theme.
+pub fn resolve_look(look: Look, custom: [ThemeSpec], system: System, builtins: [ThemeSpec]) -> ThemeSpec
+    requires builtins.len > 0 {
+    let slot = look.appearance.slot(system.dark)
+    painted(slot_theme(look, slot, builtins, custom), look.accent, system)
+}
+
+/// `theme` as painted now: with the macOS accent when `accent` asks for it
+/// (and it is known), Solid under Reduce Transparency.
+pub fn painted(theme: ThemeSpec, accent: AccentSource, system: System) -> ThemeSpec {
+    let spec = theme.clone()
+    // The palette holds the accent to its contrast minimum (≥4.5:1 on the
+    // surface), so any macOS accent stays readable.
+    if accent == .System {
+        if system.accent is .Some(color) { spec.set_color(.Accent, color) }
+    }
+    if system.reduce_transparency { spec.mode = .Solid }
+    spec
+}

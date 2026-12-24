@@ -1,0 +1,1 @@
+Package { name: "prefs", caps: [.Fs, .Env] }

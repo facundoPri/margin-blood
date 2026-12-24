@@ -1,0 +1,152 @@
+//! The icons, by asset file (Lucide names).
+
+namespace prefs
+
+@derive(Copy, Eq, Show)
+pub enum Icon {
+    Command
+    Notes
+    Plus
+    Pin
+    PinOff
+    Trash
+    Search
+    Heading
+    Bold
+    Italic
+    Strikethrough
+    TextCursor
+    Link
+    Image
+    Code
+    CodeBlock
+    Quote
+    List
+    ListOrdered
+    ListTodo
+    CircleX
+    Grip
+    ArrowLeft
+    ArrowRight
+    Duplicate
+    Settings
+    ZoomIn
+    ZoomOut
+    EyeOff
+    Power
+    SquareCheck
+    Heading1
+    Heading2
+    Heading3
+    RotateCcw
+    PanelBottom
+    Type
+    ChevronRight
+    MoveVertical
+    X
+    // The blood edition's.
+    Droplet
+    DropletOff
+    Droplets
+    Eraser
+}
+
+pub const ICONS: [Icon; 44] = [
+    Icon.Command,
+    Icon.Notes,
+    Icon.Plus,
+    Icon.Pin,
+    Icon.PinOff,
+    Icon.Trash,
+    Icon.Search,
+    Icon.Heading,
+    Icon.Bold,
+    Icon.Italic,
+    Icon.Strikethrough,
+    Icon.TextCursor,
+    Icon.Link,
+    Icon.Image,
+    Icon.Code,
+    Icon.CodeBlock,
+    Icon.Quote,
+    Icon.List,
+    Icon.ListOrdered,
+    Icon.ListTodo,
+    Icon.CircleX,
+    Icon.Grip,
+    Icon.ArrowLeft,
+    Icon.ArrowRight,
+    Icon.Duplicate,
+    Icon.Settings,
+    Icon.ZoomIn,
+    Icon.ZoomOut,
+    Icon.EyeOff,
+    Icon.Power,
+    Icon.SquareCheck,
+    Icon.Heading1,
+    Icon.Heading2,
+    Icon.Heading3,
+    Icon.RotateCcw,
+    Icon.PanelBottom,
+    Icon.Type,
+    Icon.ChevronRight,
+    Icon.MoveVertical,
+    Icon.X,
+    Icon.Droplet,
+    Icon.DropletOff,
+    Icon.Droplets,
+    Icon.Eraser,
+]
+
+/// The asset path, e.g. `"icons/plus.svg"`.
+pub fn Icon.path(icon: Icon) -> str { "icons/${icon.file_name()}.svg" }
+
+/// The asset file, without folder or extension.
+pub fn Icon.file_name(icon: Icon) -> str {
+    match icon {
+        .Command => "command",
+        .Notes => "file-text",
+        .Plus => "plus",
+        .Pin => "pin",
+        .PinOff => "pin-off",
+        .Trash => "trash-2",
+        .Search => "search",
+        .Heading => "heading",
+        .Bold => "bold",
+        .Italic => "italic",
+        .Strikethrough => "strikethrough",
+        .TextCursor => "text-cursor",
+        .Link => "link",
+        .Image => "image",
+        .Code => "code",
+        .CodeBlock => "square-code",
+        .Quote => "text-quote",
+        .List => "list",
+        .ListOrdered => "list-ordered",
+        .ListTodo => "list-todo",
+        .CircleX => "circle-x",
+        .Grip => "grip-vertical",
+        .ArrowLeft => "arrow-left",
+        .ArrowRight => "arrow-right",
+        .Duplicate => "copy-plus",
+        .Settings => "settings",
+        .ZoomIn => "zoom-in",
+        .ZoomOut => "zoom-out",
+        .EyeOff => "eye-off",
+        .Power => "power",
+        .SquareCheck => "square-check",
+        .Heading1 => "heading-1",
+        .Heading2 => "heading-2",
+        .Heading3 => "heading-3",
+        .RotateCcw => "rotate-ccw",
+        .PanelBottom => "panel-bottom",
+        .Type => "type",
+        .ChevronRight => "chevron-right",
+        .MoveVertical => "move-vertical",
+        .X => "x",
+        .Droplet => "droplet",
+        .DropletOff => "droplet-off",
+        .Droplets => "droplets",
+        .Eraser => "eraser",
+    }
+}

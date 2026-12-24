@@ -1,1 +1,1 @@
-Workspace { members: ["buffer", "calc", "gore", "markdown"] }
+Workspace { members: ["buffer", "calc", "gore", "markdown", "notes", "prefs", "margin"] }

@@ -1,0 +1,198 @@
+namespace prefs
+
+priv fn canonical_of(spec: str) -> str {
+    let .Some(hotkey) = Hotkey.parse(spec) else { return "none" }
+    hotkey.canonical()
+}
+
+priv fn stroke_spec(text: str) -> str {
+    let .Some(stroke) = Keystroke.parse(text) else { return "unparsed" }
+    let .Some(hotkey) = stroke.hotkey() else { return "none" }
+    hotkey.canonical()
+}
+
+priv fn key_equivalent(spec: str) -> str {
+    let .Some(shortcut) = menu_shortcut(spec) else { return "none" }
+    shortcut.key_equivalent.clone()
+}
+
+priv fn menu_label(spec: str) -> str {
+    let .Some(shortcut) = menu_shortcut(spec) else { return "none" }
+    shortcut.label()
+}
+
+test "parses the default and common specs" {
+    for spec in ["ctrl+cmd+KeyN", "alt+Space", "shift+alt+KeyM", "cmd+shift+Semicolon"] {
+        assert Hotkey.parse(spec) is .Some(_)
+    }
+    assert Hotkey.parse("ctrl+cmd+KeyN") != Hotkey.parse("ctrl+alt+KeyN")
+}
+
+test "a spec takes short key names in any case and any modifier order" {
+    assert canonical_of("CMD + Control + n") == "ctrl+cmd+KeyN"
+    assert canonical_of("super+7") == "cmd+Digit7"
+    assert canonical_of("CmdOrCtrl+;") == "cmd+Semicolon"
+    assert canonical_of("esc") == "Escape"
+    assert canonical_of("option+\\") == "alt+Backslash"
+    // The key comes last, alone.
+    for bad in ["ctrl+cmd", "cmd+KeyA+KeyB", "cmd+KeyA+shift", "cmd++", "cmd+", "+"] {
+        assert_that(Hotkey.parse(bad) is .None, bad)
+    }
+}
+
+priv fn code_of(name: str) -> Option<u32> { Key.parse(name)?.virtual_code() }
+
+priv fn id_of(spec: str) -> Option<u32> { .Some(Hotkey.parse(spec)?.id()) }
+
+test "keys map to macOS virtual key codes" {
+    let .Some(n) = Hotkey.parse("ctrl+cmd+KeyN") else { fail NotFound {} }
+    assert n.key.virtual_code() == .Some(0x2d)
+    assert n.mods.carbon() == 0x1100
+    assert code_of("KeyA") == .Some(0x00)
+    assert code_of("Space") == .Some(0x31)
+    assert code_of("F5") == .Some(0x60)
+    assert code_of("Digit5") == .Some(0x17)
+    assert code_of("BrowserBack") is .None
+    assert id_of("alt+Space") != id_of("cmd+Space")
+}
+
+test "the menu shortcut of the default hotkey" {
+    let .Some(s) = menu_shortcut("ctrl+cmd+KeyN") else { fail NotFound {} }
+    assert s.label() == "⌃⌘N"
+    assert s.key_equivalent == "n"
+    assert s.mods == Modifiers { control: true, command: true }
+}
+
+test "a menu shortcut orders its modifiers like macOS" {
+    // Spec order must not leak into the label: macOS uses ⌃⌥⇧⌘.
+    assert menu_label("cmd+shift+alt+ctrl+Digit7") == "⌃⌥⇧⌘7"
+    assert menu_label("alt+Space") == "⌥Space"
+    assert key_equivalent("alt+Space") == " "
+    assert menu_label("cmd+shift+Semicolon") == "⇧⌘;"
+}
+
+test "function keys use AppKit codes" {
+    assert menu_label("cmd+F5") == "⌘F5"
+    assert key_equivalent("cmd+F5") == "\u{F708}"
+}
+
+test "garbage is rejected" {
+    assert menu_shortcut("cmd+NotAKey") is .None
+    assert Hotkey.parse("") is .None
+    assert Hotkey.parse("cmd+NotAKey") is .None
+}
+
+test "keystrokes map to canonical specs" {
+    for (text, spec) in [
+        ("cmd-ctrl-n", "ctrl+cmd+KeyN"),
+        ("cmd-shift-p", "shift+cmd+KeyP"),
+        ("alt-space", "alt+Space"),
+        ("cmd-alt-1", "alt+cmd+Digit1"),
+        ("cmd-,", "cmd+Comma"),
+        ("ctrl-up", "ctrl+ArrowUp"),
+        ("cmd-f5", "cmd+F5"),
+        // macOS delivers ⇧⌘= as `+`: the physical key is `=`.
+        ("cmd-+", "shift+cmd+Equal"),
+        ("cmd-shift-=", "shift+cmd+Equal"),
+        ("cmd-?", "shift+cmd+Slash"),
+        ("cmd--", "cmd+Minus"),
+        ("cmd-N", "shift+cmd+KeyN"),
+        ("cmd-$$", "shift+cmd+Digit4"),
+        ("n", "KeyN"),
+        ("shift", "none"),
+        ("cmd-ü", "none"),
+        ("cmd-a-b", "unparsed"),
+    ] {
+        assert_that(stroke_spec(text) == spec, text)
+    }
+    assert canonical_of("cmd+ctrl+KeyN") == "ctrl+cmd+KeyN"
+}
+
+/// The canonical spec, or the sentence saying why not.
+priv fn verdict(spec: str) -> str {
+    let in_app: Vec<Hotkey> = []
+    for used in ["cmd+KeyK", "shift+cmd+KeyP", "ctrl+KeyN"] {
+        if Hotkey.parse(used) is .Some(hotkey) { in_app.push(hotkey) }
+    }
+    match try Hotkey.validate(spec, in_app) {
+        .Ok(hotkey) => hotkey.canonical(),
+        .Err(error) => error.message(),
+    }
+}
+
+test "validation table" {
+    for (spec, expected) in [
+        ("ctrl+cmd+KeyN", "ctrl+cmd+KeyN"),
+        ("alt+Space", "alt+Space"),
+        ("ctrl+alt+KeyM", "ctrl+alt+KeyM"),
+        ("shift+F5", "Use ⌘, ⌃ or ⌥ with a key."),
+        ("KeyN", "Use ⌘, ⌃ or ⌥ with a key."),
+        ("cmd+NotAKey", "That key can’t be a global shortcut."),
+        ("", "That key can’t be a global shortcut."),
+        ("cmd+KeyK", "⌘K is already a Margin shortcut."),
+        // Spec order does not matter.
+        ("cmd+shift+KeyP", "⇧⌘P is already a Margin shortcut."),
+        ("ctrl+KeyN", "⌃N is already a Margin shortcut."),
+        ("cmd+Space", "⌘Space is taken by macOS."),
+        ("cmd+Tab", "⌘⇥ is taken by macOS."),
+        ("cmd+KeyQ", "⌘Q is taken by macOS."),
+        ("shift+cmd+Digit4", "⇧⌘4 is taken by macOS."),
+        ("ctrl+ArrowLeft", "⌃← is taken by macOS."),
+    ] {
+        assert_that(verdict(spec) == expected, spec)
+    }
+    // Every listed system chord parses (a typo would silently allow it).
+    for spec in SYSTEM_CHORDS { assert_that(Hotkey.parse(spec) is .Some(_), spec) }
+}
+
+/// Records calls; fails to register the chords in `taken`.
+struct FakeRegistrar {
+    registered: Vec<Hotkey> = []
+    taken: Vec<Hotkey> = []
+}
+
+impl Registrar for FakeRegistrar {
+    fn register(mut registrar: Self, hotkey: Hotkey) fails { RegisterError } {
+        if registrar.taken.contains(hotkey) { fail RegisterError { reason: "already registered" } }
+        registrar.registered.push(hotkey)
+    }
+    fn unregister(mut registrar: Self, hotkey: Hotkey) fails { RegisterError } {
+        registrar.registered.retain(|other| other != hotkey)
+    }
+}
+
+test "replacing registers the new chord before dropping the old one" {
+    let .Some(a) = Hotkey.parse("ctrl+cmd+KeyN") else { fail NotFound {} }
+    let .Some(b) = Hotkey.parse("alt+Space") else { fail NotFound {} }
+    let .Some(taken) = Hotkey.parse("ctrl+alt+KeyT") else { fail NotFound {} }
+    let registrar = FakeRegistrar { taken: [taken] }
+    let current: Option<Hotkey> = .None
+    assert replace_hotkey(mut registrar, mut current, a)? is .None
+    assert registrar.registered == [a]
+
+    assert replace_hotkey(mut registrar, mut current, b)? is .None
+    assert current == .Some(b)
+    // The old chord is released.
+    assert registrar.registered == [b]
+
+    // A failed swap keeps the old one.
+    assert (try replace_hotkey(mut registrar, mut current, taken)) is .Err(.Unavailable { .. })
+    assert current == .Some(b)
+    assert registrar.registered == [b]
+
+    // Setting it again is a no-op.
+    assert replace_hotkey(mut registrar, mut current, b)? is .None
+    assert registrar.registered == [b]
+}
+
+test "hotkey labels" {
+    assert hotkey_label("ctrl+cmd+KeyN") == "⌃⌘N"
+    assert glyph_label("shift+alt+Digit1") == "⇧⌥1"
+    // The menu form orders the glyphs; a spec without one is shown as written.
+    assert hotkey_label("shift+alt+Digit1") == "⌥⇧1"
+    assert hotkey_label("cmd+BrowserBack") == "⌘BrowserBack"
+    let welcome = welcome_text("ctrl+cmd+KeyN")
+    assert std.text.contains(welcome, "- [x] Press ⌃⌘N anywhere to show or hide Margin\n")
+    assert welcome.starts_with("# Welcome to Margin\n\nA floating scratchpad.")
+    assert welcome.ends_with("\n5 km in miles\n100 USD in EUR\n")
+}

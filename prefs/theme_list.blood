@@ -1,0 +1,121 @@
+//! The theme library: the read-only built-in themes plus the user's own
+//! (`custom_themes` in `settings.json`), by name. Pure; the built-ins are
+//! passed in.
+
+namespace prefs
+
+/// The theme called `name`, built-in or custom.
+pub fn theme_named(name: str, builtins: [ThemeSpec], custom: [ThemeSpec]) -> Option<ThemeSpec> {
+    for spec in builtins {
+        if spec.name == name { return .Some(spec.clone()) }
+    }
+    for spec in custom {
+        if spec.name == name { return .Some(spec.clone()) }
+    }
+    .None
+}
+
+/// The theme to apply for the saved `name`: that theme, else the default
+/// (the first built-in) when it no longer exists.
+pub fn resolve_theme(name: str, builtins: [ThemeSpec], custom: [ThemeSpec]) -> ThemeSpec
+    requires builtins.len > 0 {
+    theme_named(name, builtins, custom) ?? builtins[0].clone()
+}
+
+pub fn is_builtin_theme(name: str, builtins: [ThemeSpec]) -> bool { is_theme_name(name, builtins) }
+
+priv fn is_theme_name(name: str, themes: [ThemeSpec]) -> bool {
+    for spec in themes {
+        if spec.name == name { return true }
+    }
+    false
+}
+
+/// A name no theme uses, from `base`: `"Ocean copy"`, `"Ocean copy 2"`, …
+/// A base that is already a copy is not copied twice (`"Ocean copy 2"` →
+/// `"Ocean copy 3"`).
+pub fn unique_theme_name(base: str, builtins: [ThemeSpec], custom: [ThemeSpec]) -> str {
+    let stem = strip_copy(base.trim_view())
+    let name = "$stem copy"
+    let n: u64 = 2
+    while is_theme_name(name, builtins) || is_theme_name(name, custom) {
+        name = "$stem copy $n"
+        n += 1
+    }
+    name
+}
+
+/// `name` without the `" copy"` or `" copy N"` that [[unique_theme_name]] adds.
+priv fn strip_copy(name: str) -> str {
+    let end: u64 = name.len
+    if (try name.rfind(" ")) is .Ok(space) {
+        if is_copy_number(name[space + 1..]) && name[..space].ends_with(" copy") { end = space }
+    }
+    let suffix: u64 = " copy".len
+    if end > suffix && name[..end].ends_with(" copy") { end -= suffix }
+    name[..end].clone()
+}
+
+priv fn is_copy_number(text: str) -> bool {
+    let n: Option<u64> = try std.text.parse_u64(text)
+    if n is .Some(number) { number <= u32.MAX.to_u64() } else { false }
+}
+
+/// Appends a copy of `source` with a unique name to `custom`; returns the
+/// copy's name.
+pub fn duplicate_theme(source: ThemeSpec, builtins: [ThemeSpec], mut custom: Vec<ThemeSpec>) -> str {
+    let name = unique_theme_name(source.name, builtins, custom)
+    custom.push(ThemeSpec { name: name.clone(), ..source.clone() })
+    name
+}
+
+@derive(Copy, Eq, Show)
+pub enum RenameRefusal {
+    Empty
+    /// Another theme (built-in or custom) has that name.
+    Taken
+    /// Built-in themes cannot be renamed.
+    NotCustom
+}
+
+@derive(Copy, Eq, Show)
+pub struct RenameError {
+    pub why: RenameRefusal
+}
+
+/// The sentence the Settings panel shows.
+pub fn RenameRefusal.message(why: RenameRefusal) -> str {
+    match why {
+        .Empty => "A theme needs a name.",
+        .Taken => "Another theme has that name.",
+        .NotCustom => "Built-in themes can’t be renamed.",
+    }
+}
+
+/// Renames the custom theme `from` to `to` (trimmed); returns the new name.
+/// Renaming to its own name is fine.
+pub fn rename_theme(from: str, to: str, builtins: [ThemeSpec], mut custom: Vec<ThemeSpec>) -> str
+    fails { RenameError } {
+    let name = to.trim()
+    if name == "" { fail RenameError { why: .Empty } }
+    let at: Option<u64> = .None
+    for i in 0..custom.len() {
+        if custom[i].name == from {
+            at = .Some(i)
+            break
+        }
+    }
+    let .Some(i) = at else { fail RenameError { why: .NotCustom } }
+    if name != from && (is_theme_name(name, builtins) || is_theme_name(name, custom)) {
+        fail RenameError { why: .Taken }
+    }
+    custom[i].name = name.clone()
+    name
+}
+
+/// Removes the custom theme `name`; true when it existed.
+pub fn delete_theme(name: str, mut custom: Vec<ThemeSpec>) -> bool {
+    let before = custom.len()
+    custom.retain(|spec| spec.name != name)
+    custom.len() != before
+}

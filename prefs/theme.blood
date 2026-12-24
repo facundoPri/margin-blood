@@ -1,0 +1,128 @@
+//! Metrics shared by every view. Colors come from the active [[Palette]], a
+//! plain value whoever paints holds.
+
+namespace prefs
+
+pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (720.0, 440.0)
+/// Slide between notes.
+pub const SLIDE_MS: u64 = 180
+/// Autosave delay after the last edit.
+pub const AUTOSAVE_MS: u64 = 400
+
+// ---- Text ----------------------------------------------------------------------
+// Every length is in points at the default body size and scales with the
+// zoom (`size / BODY_FONT_SIZE`).
+
+/// Monospace face of code (blocks, inline code, the theme preview).
+pub const MONO_FONT: str = "Menlo"
+/// Body text size; the default zoom.
+pub const BODY_FONT_SIZE: f32 = 15.0
+/// Line pitch as a multiple of the font size: 15 pt text → 20.25 pt rows.
+pub const LINE_HEIGHT: f32 = 1.35
+/// Line pitch of headings, a touch looser than body text (19 pt → 26.6 pt).
+pub const HEADING_LINE_HEIGHT: f32 = 1.4
+/// Left and right padding of the editor's text column.
+pub const EDITOR_PADDING_X: f32 = 24.0
+/// Padding above the first line and below the last.
+pub const EDITOR_PADDING_Y: f32 = 8.0
+/// Height of an empty line, between blocks (a paragraph break).
+pub const BLANK_LINE_HEIGHT: f32 = 16.5
+/// Space above and below every list item (8 pt between two items).
+pub const LIST_ITEM_GAP: f32 = 4.0
+/// Space below a heading.
+pub const HEADING_GAP: f32 = 6.0
+/// Indent per nesting level of a list.
+pub const LIST_INDENT: f32 = 22.0
+/// Side of the task checkbox; bullets and numbers use the same column.
+pub const CHECKBOX_SIZE: f32 = 14.0
+/// Gap between the checkbox column and the item text.
+pub const LIST_MARKER_GAP: f32 = 8.5
+pub const CHECKBOX_RADIUS: f32 = 4.5
+/// Stroke of an open box (in `Palette.checkbox_stroke`).
+pub const CHECKBOX_STROKE: f32 = 1.5
+/// The check mark inside a done box: a polyline in a 14 pt box's
+/// coordinates (scaled with the box), stroked in `Palette.check_mark`.
+pub const CHECK_MARK: [(f32, f32); 3] = [(3.8, 7.3), (6.1, 9.6), (10.3, 4.6)]
+pub const CHECK_MARK_STROKE: f32 = 1.75
+/// Opacity of a done task's row (filled box and text).
+pub const CHECKED_OPACITY: f32 = 0.55
+/// Tallest an inline image is drawn, in multiples of the body size
+/// (22 × 15 pt = 330 pt); wider images shrink to the text column.
+pub const IMAGE_MAX_HEIGHT: f32 = 22.0
+pub const IMAGE_RADIUS: f32 = 6.0
+
+/// Heading size relative to the body size (15 pt body: 22 / 19 / 17 pt
+/// Raycast's H2 measures 19 pt from its cap height and width).
+pub fn heading_scale(level: u8) -> f32 {
+    match level {
+        1 => 22.0 / 15.0,
+        2 => 19.0 / 15.0,
+        3 => 17.0 / 15.0,
+        _ => 1.0,
+    }
+}
+
+// ---- Formatting bar --------------------------------------------------------------
+// A floating pill centred above the bottom edge, over the text.
+
+pub const FORMAT_BAR_HEIGHT: f32 = 30.0
+pub const FORMAT_BUTTON_WIDTH: f32 = 24.0
+pub const FORMAT_BUTTON_HEIGHT: f32 = 22.0
+pub const FORMAT_BUTTON_GAP: f32 = 2.0
+pub const FORMAT_ICON: f32 = 16.0
+/// The word count at the end of the pill.
+pub const FORMAT_META_TEXT: f32 = 11.5
+
+// ---- Window chrome -----------------------------------------------------------------
+
+/// Title bar height: the one metric the bar's center line comes from. The
+/// close button, the title's line box and the buttons all center on it.
+pub const TITLE_BAR_HEIGHT: f32 = 52.0
+/// Close button origin from the top-left at startup; the y is
+/// re-derived from the button's real height every frame
+/// (`traffic_light_offset`), so only the x is a free choice.
+pub const TRAFFIC_LIGHT_POSITION: (f32, f32) = (19.0, 19.0)
+/// Left edge of the note title: just past the close button (the only
+/// traffic light, ≤16 pt wide from x = 19), whether it shows or not.
+pub const TITLE_X: f32 = 47.0
+pub const TITLE_TEXT: f32 = 13.0
+/// Title bar buttons (actions, notes, new note) at the right.
+pub const TITLE_BUTTON: f32 = 28.0
+pub const TITLE_ICON: f32 = 16.0
+pub const TITLE_BUTTON_RADIUS: f32 = 8.0
+pub const TITLE_BUTTON_GAP: f32 = 2.0
+/// Right margin of the last button (its center sits where the text column ends).
+pub const TITLE_BUTTONS_INSET: f32 = 12.0
+
+// ---- Popovers (action panel, notes browser, pill menus) ----------------------------
+// Panels of their own over the note (`popup.blood`), centered on it and hanging
+// from the title bar.
+
+/// The panel's top edge, from the note's top: just under the title bar.
+pub const POPOVER_TOP: f32 = 46.0
+/// Least room between a panel and its screen's visible edges.
+pub const POPOVER_MARGIN: f32 = 8.0
+/// The ⌘K panel's width; it shows [[ACTIONS_ROWS]] rows before scrolling.
+pub const ACTIONS_WIDTH: f32 = 320.0
+pub const ACTIONS_ROWS: f32 = 8.0
+/// The ⌘P notes browser: its width, and its height at most (it is as tall
+/// as its content up to that, then its list scrolls).
+pub const BROWSER_SIZE: (f32, f32) = (360.0, 440.0)
+pub const POPOVER_FIELD_HEIGHT: f32 = 42.0
+pub const POPOVER_FIELD_TEXT: f32 = 14.0
+pub const POPOVER_FIELD_ICON: f32 = 15.0
+pub const POPOVER_TEXT: f32 = 13.5
+pub const POPOVER_SHORTCUT_TEXT: f32 = 12.0
+/// Horizontal inset of rows inside the popover, and the list's vertical padding.
+pub const POPOVER_ROW_INSET: f32 = 6.0
+/// Text inset inside a row (past the selection indicator).
+pub const POPOVER_ROW_PADDING: f32 = 12.0
+pub const POPOVER_ROW_HEIGHT: f32 = 32.0
+pub const POPOVER_ROW_RADIUS: f32 = 6.0
+/// The selected row's accent bar at its left edge.
+pub const POPOVER_INDICATOR_WIDTH: f32 = 3.0
+pub const POPOVER_INDICATOR_HEIGHT: f32 = 16.0
+pub const POPOVER_HEADER_HEIGHT: f32 = 28.0
+pub const POPOVER_HEADER_TEXT: f32 = 10.5
+/// Notes browser rows: title line + meta line.
+pub const NOTE_ROW_HEIGHT: f32 = 48.0

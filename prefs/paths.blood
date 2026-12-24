@@ -1,0 +1,29 @@
+//! Locations under `~/Library/Application Support/Margin/`.
+//! `MARGIN_HOME` overrides the root (tests, screenshots, demos).
+
+namespace prefs
+
+pub fn support_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("MARGIN_HOME") is .Some(dir) { return dir }
+    std.path.join(data_dir(), "Margin")
+}
+
+/// Where the system keeps app data, or the current folder without a home.
+priv fn data_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if std.os.target() is .MacOs {
+        return if home == "" { "." } else { std.path.join(home, "Library/Application Support") }
+    }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(dir) {
+        if dir.starts_with("/") { return dir }
+    }
+    if home == "" { "." } else { std.path.join(home, ".local/share") }
+}
+
+pub fn notes_dir() -> str needs { std.sys.Env } { std.path.join(support_dir(), "notes") }
+
+pub fn settings_file() -> str needs { std.sys.Env } { std.path.join(support_dir(), "settings.json") }
+
+pub fn state_file() -> str needs { std.sys.Env } { std.path.join(support_dir(), "state.json") }
+
+pub fn rates_file() -> str needs { std.sys.Env } { std.path.join(support_dir(), "rates.json") }

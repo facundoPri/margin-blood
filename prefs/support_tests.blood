@@ -1,0 +1,7 @@
+namespace prefs
+
+/// A labelled assertion, for checks in loops.
+priv fn assert_that(ok: bool, label: str) needs { std.test.Asserts } {
+    if !ok { std.test.fail_msg(label) }
+    assert ok
+}

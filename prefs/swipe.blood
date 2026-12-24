@@ -1,0 +1,90 @@
+//! Two-finger horizontal trackpad swipe detection from scroll-wheel events.
+
+namespace prefs
+
+@derive(Copy, Eq, Show)
+pub enum SwipeDirection {
+    /// Fingers move left: go to the next note.
+    Next
+    /// Fingers move right: go to the previous note.
+    Previous
+}
+
+@derive(Copy, Eq, Show)
+pub enum SwipePhase {
+    Started
+    Moved
+    Ended
+}
+
+/// Movement (px) after which the gesture commits to one axis.
+pub const AXIS_LOCK_DISTANCE: f32 = 12.0
+/// Horizontal travel (px) that turns a horizontal gesture into a swipe.
+pub const TRIGGER_DISTANCE: f32 = 120.0
+/// Largest live hint offset (px), approached asymptotically.
+const MAX_HINT: f32 = 48.0
+
+@derive(Copy, Eq, Show)
+enum SwipeAxis {
+    Undecided
+    Horizontal
+    Vertical
+}
+
+@derive(Copy, Eq, Show)
+pub struct SwipeTracker {
+    /// A `Started` was seen and the gesture has not ended.
+    active: bool = false
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+    axis: SwipeAxis = .Undecided
+    fired: bool = false
+}
+
+/// Feed one scroll event (pixel delta, positive x = content moves right).
+/// Returns a direction at most once per gesture.
+pub fn SwipeTracker.on_scroll(mut t: SwipeTracker, dx: f32, dy: f32, phase: SwipePhase) -> Option<SwipeDirection> {
+    match phase {
+        .Started => {
+            // macOS reports both "may begin" and "began" as a start; a start
+            // always opens a fresh gesture.
+            t = SwipeTracker { active: true }
+            t.accumulate(dx, dy)
+        },
+        .Moved => if t.active { t.accumulate(dx, dy) } else { .None },
+        .Ended => {
+            let direction: Option<SwipeDirection> = if t.active { t.accumulate(dx, dy) } else { .None }
+            t = SwipeTracker {}
+            direction
+        },
+    }
+}
+
+/// Live horizontal offset for an interactive drag hint (0 when idle/locked vertical).
+pub fn SwipeTracker.offset(t: SwipeTracker) -> f32 {
+    if !t.is_horizontal() { return 0.0 }
+    // Rubber-band: follows the fingers at first, then resists.
+    MAX_HINT * (t.dx / (MAX_HINT * 3.0)).to_f64().tanh().to_f32()
+}
+
+/// The running gesture is locked to the horizontal axis and has not fired yet:
+/// scroll events belong to the swipe, not to the content below.
+pub fn SwipeTracker.is_horizontal(t: SwipeTracker) -> bool { t.active && !t.fired && t.axis == .Horizontal }
+
+/// The running gesture already fired; its remaining events are swallowed.
+pub fn SwipeTracker.has_fired(t: SwipeTracker) -> bool { t.active && t.fired }
+
+priv fn SwipeTracker.accumulate(mut t: SwipeTracker, dx: f32, dy: f32) -> Option<SwipeDirection> {
+    if t.fired { return .None }
+    t.dx += dx
+    t.dy += dy
+    let sideways = t.dx.abs() > 2.0 * t.dy.abs()
+    if t.axis == .Undecided && t.dx.to_f64().hypot(t.dy.to_f64()) >= AXIS_LOCK_DISTANCE.to_f64() {
+        // Only a clearly sideways start is a swipe; anything else scrolls, the
+        // default, so a diagonal drag never hijacks scrolling.
+        t.axis = if sideways { .Horizontal } else { .Vertical }
+    }
+    if t.axis != .Horizontal || t.dx.abs() < TRIGGER_DISTANCE || !sideways { return .None }
+    t.fired = true
+    .Some(if t.dx < 0.0 { .Next } else { .Previous })
+}

@@ -1,0 +1,88 @@
+namespace prefs
+
+const RATES_PATH: str = "/rates.json"
+const NOW: std.time.Timestamp = std.time.Timestamp { ns: 1_800_000_000_000_000_000 }
+const SECOND: i64 = 1_000_000_000
+const RESPONSE: str = r#"{"amount":1.0,"base":"EUR","date":"2026-12-10","rates":{"USD":1.05,"GBP":0.83,"JPY":160.1}}"#
+
+/// Writes a cache file last changed `age` seconds before [[NOW]].
+priv fn write_aged(age: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_text(RATES_PATH, "{}")?
+    std.sys.Fs.set_times(RATES_PATH, .Omit, .At(std.time.Timestamp { ns: NOW.ns - age * SECOND }))?
+}
+
+test "a missing cache needs a refresh" {
+    provide { std.sys.MemFs } { assert rates_need_refresh(RATES_PATH, NOW) }
+}
+
+test "a cache needs a refresh once 12 hours old" {
+    provide { std.sys.MemFs } {
+        write_aged(0)?
+        assert !rates_need_refresh(RATES_PATH, NOW)
+        write_aged(12 * 3600 - 60)?
+        assert !rates_need_refresh(RATES_PATH, NOW)
+        write_aged(12 * 3600 + 1)?
+        assert rates_need_refresh(RATES_PATH, NOW)
+        write_aged(3 * 24 * 3600)?
+        assert rates_need_refresh(RATES_PATH, NOW)
+    }
+}
+
+test "a cache from the future needs a refresh" {
+    provide { std.sys.MemFs } {
+        write_aged(-30)?
+        assert !rates_need_refresh(RATES_PATH, NOW)
+        write_aged(-2 * 3600)?
+        assert rates_need_refresh(RATES_PATH, NOW)
+    }
+}
+
+test "an invalid response keeps the existing cache" {
+    provide { std.sys.MemFs } {
+        write_text(RATES_PATH, "previous")?
+        let result = try cache_response(RATES_PATH, "<html>502 Bad Gateway</html>")
+        assert result is .Err(_)
+        assert std.sys.Fs.read_text(RATES_PATH)? == "previous"
+        assert (try refresh_rates(RATES_PATH, |_, _| .None)) is .Err(_)
+        assert std.sys.Fs.read_text(RATES_PATH)? == "previous"
+    }
+}
+
+test "a valid response is cached and reloaded" {
+    provide { std.sys.MemFs } {
+        let path = "/margin/nested/rates.json"
+        let rates = refresh_rates(path, |url, _| if url == RATES_URL { .Some(RESPONSE.clone()) } else { .None })?
+        assert rates.date == "2026-12-10"
+        assert rates.rates.get_cloned("USD") == .Some(1.05)
+        assert std.sys.Fs.read_text(path)?
+            == r#"{"base":"EUR","date":"2026-12-10","rates":{"GBP":0.83,"JPY":160.1,"USD":1.05}}"#
+        let .Some(cached) = load_cached_rates(path) else { fail NotFound {} }
+        assert cached.date == "2026-12-10"
+        assert cached.rates.entries_cloned() == rates.rates.entries_cloned()
+    }
+}
+
+test "a missing or corrupt cache has no rates" {
+    provide { std.sys.MemFs } {
+        assert load_cached_rates(RATES_PATH) is .None
+        write_text(RATES_PATH, "{ truncated")?
+        assert load_cached_rates(RATES_PATH) is .None
+    }
+}
+
+test "only usable rates are kept" {
+    let .Some(rates) = Rates.from_response(r#"{"base":" eur","date":"d","rates":{"usd":1,"XX":2,"GBP":0,"JPY":-1}}"#) else {
+        fail NotFound {}
+    }
+    assert rates.base == "EUR"
+    assert rates.rates.keys_cloned() == ["USD"]
+    for bad in [
+        r#"{"base":"EURO","date":"d","rates":{"USD":1}}"#,
+        r#"{"base":"EUR","date":"d","rates":{}}"#,
+        r#"{"base":"EUR","date":"d","rates":{"USD":"1"}}"#,
+        r#"{"base":"EUR","rates":{"USD":1}}"#,
+        "[]",
+    ] {
+        assert_that(Rates.from_response(bad) is .None, bad)
+    }
+}

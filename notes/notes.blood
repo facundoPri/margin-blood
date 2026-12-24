@@ -1,0 +1,403 @@
+/// Notes stored as plain `.md` files, plus fuzzy search.
+///
+/// Layout of a notes folder: `<id>.md`, `<id>.assets/`, `.order.json`, `.pinned.json`, `.trash/`.
+namespace notes
+
+/// A note's file stem, `YYYYMMDD-HHMMSS[-n]` for notes made here.
+@derive(Eq, Ord, Hash, Show)
+pub struct NoteId { pub value: str }
+
+pub fn NoteId.new(value: str) -> NoteId { NoteId { value: value.clone() } }
+
+@derive(Eq, Show)
+pub struct NoteMeta {
+    pub id: NoteId
+    pub title: str
+    pub created: std.time.Timestamp
+    pub modified: std.time.Timestamp
+    /// Pinned notes come first in `Store.list` (in their user order).
+    pub pinned: bool
+}
+
+priv const EXTENSION: str = ".md"
+priv const ORDER_FILE: str = ".order.json"
+priv const PINNED_FILE: str = ".pinned.json"
+priv const TRASH_DIR: str = ".trash"
+priv const ASSETS_SUFFIX: str = ".assets"
+priv const TITLE_MAX_CHARS: u64 = 80
+
+pub struct Store {
+    /// The notes folder.
+    pub dir: str
+    /// Ids created through this store; never handed out twice, even if the file vanished.
+    pub issued: Vec<NoteId>
+}
+
+/// A note file found on disk.
+priv struct Entry {
+    id: NoteId
+    created: std.time.Timestamp
+    modified: std.time.Timestamp
+}
+
+/// A new note's id and the order it joins.
+priv struct Draft {
+    id: NoteId
+    pins: Vec<NoteId>
+    order: Vec<NoteId>
+}
+
+/// Opens (creating if needed) a notes directory.
+pub fn Store.open(dir: str) -> Store needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    Store { dir: dir.clone(), issued: [] }
+}
+
+/// All notes in user order (`.order.json`), unknown files appended by creation time.
+///
+/// A note that cannot be read (no permission, or deleted since the directory scan) is left out
+/// rather than hiding every other note.
+pub fn Store.list(s: Store) -> Vec<NoteMeta> needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    let pins = read_pinned(s)
+    let pinned: Vec<NoteMeta> = []
+    let rest: Vec<NoteMeta> = []
+    for entry in ordered_entries(s)? {
+        let .Ok(text) = (try s.load(entry.id)) else { continue }
+        let is_pinned = has_id(pins, entry.id)
+        let meta = NoteMeta {
+            id: entry.id.clone()
+            title: title_of(text)
+            created: entry.created
+            modified: entry.modified
+            pinned: is_pinned
+        }
+        if is_pinned { pinned.push(move meta) } else { rest.push(move meta) }
+    }
+    pinned.append_move(move rest)
+    pinned
+}
+
+/// The note's text; invalid UTF-8 is replaced with U+FFFD.
+pub fn Store.load(s: Store, id: NoteId) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.text.from_utf8_lossy(std.sys.Fs.read(note_path(s, id)?)?)
+}
+
+/// Writes the note atomically (temp file + rename). Ids never change.
+///
+/// Unchanged text is not rewritten, so the file's mtime only moves on real edits.
+/// A note missing on disk is recreated.
+pub fn Store.save(s: Store, id: NoteId, text: str) needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    let path = note_path(s, id)?
+    if read_if_found(path)? is .Some(existing) && same_bytes(existing, text) { return }
+    // Pin the note's position before the rename replaces its creation time.
+    if !has_id(read_ids(s, ORDER_FILE)?, id) {
+        let order = current_order(s, read_pinned(s))?
+        if !has_id(order, id) { order.push(id.clone()) }
+        write_ids(s, ORDER_FILE, order)?
+    }
+    atomic_write(s.dir, path, text)?
+}
+
+/// Creates a note (id = creation timestamp `YYYYMMDD-HHMMSS[-n]`, immutable) placed after `after`
+/// (or at the end) in the order.
+pub fn Store.create(mut s: Store, after: Option<NoteId>, text: str) -> NoteId needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    place(mut s, draft(s)?, after, text)?
+}
+
+/// Moves the note's file into `<dir>/.trash/`.
+///
+/// A note already in the trash under the same name is kept: the new one becomes `<id>-2.md`,
+/// `<id>-3.md`, ... Its `<id>.assets` dir, if any, follows it as `<same stem>.assets`, and its id
+/// leaves `.pinned.json`.
+///
+/// The assets move first: when either move fails nothing is left half-deleted (the note stays
+/// live with its images).
+pub fn Store.delete(s: Store, id: NoteId) needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    let path = note_path(s, id)?
+    // A missing note is `NotFound` before anything moves.
+    let _ = std.sys.Fs.stat(path)?
+    let trash = std.path.join(s.dir, TRASH_DIR)
+    std.sys.Fs.make_dir_all(trash)?
+    let n: u64 = 1
+    let stem = suffixed(id.value, n)
+    while exists(std.path.join(trash, "$stem$EXTENSION")) || exists(std.path.join(trash, "$stem$ASSETS_SUFFIX")) {
+        n += 1
+        stem = suffixed(id.value, n)
+    }
+    let assets = s.assets_dir(id)
+    let trashed_assets = std.path.join(trash, "$stem$ASSETS_SUFFIX")
+    let has_assets = is_dir(assets)
+    if has_assets { std.sys.Fs.rename(assets, trashed_assets)? }
+    try {
+        std.sys.Fs.rename(path, std.path.join(trash, "$stem$EXTENSION"))?
+    } catch {
+        e => {
+            if has_assets { std.sys.Fs.rename(trashed_assets, assets) ?? () }
+            fail e
+        }
+    }
+    let pins = read_pinned(s)
+    let pinned = pins.len()
+    pins.retain { other => other != id }
+    // The note is gone either way; a stale pin is only cosmetic.
+    if pins.len() != pinned { write_ids(s, PINNED_FILE, pins) ?? () }
+    write_ids(s, ORDER_FILE, current_order(s, pins)?)?
+}
+
+/// Moves a note to `index` in the user order, clamped to its group: a pinned note stays among the
+/// pinned ones, an unpinned one below them.
+pub fn Store.move_note(s: Store, id: NoteId, index: u64) needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    let pins = read_pinned(s)
+    let order = current_order(s, pins)?
+    if !has_id(order, id) { fail no_note(id) }
+    order.retain { other => other != id }
+    let boundary = pinned_count(order, pins)
+    let at = if has_id(pins, id) { std.num.min(index, boundary) } else { std.num.min(std.num.max(index, boundary), order.len()) }
+    insert_at(mut order, at, id)
+    write_ids(s, ORDER_FILE, order)?
+}
+
+/// Pins or unpins a note. Persisted in `<dir>/.pinned.json`; pinned notes are kept as a prefix of
+/// the user order, so `Store.list` shows them first. The note moves to the boundary between the
+/// groups: the end of the pinned ones when pinned, the top of the rest when unpinned.
+///
+/// Ids of notes that no longer exist are dropped from the file; pinning or unpinning an unknown
+/// note is `NotFound`.
+pub fn Store.set_pinned(s: Store, id: NoteId, pinned: bool) needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    let pins = read_pinned(s)
+    let order = current_order(s, pins)?
+    if !has_id(order, id) { fail no_note(id) }
+    pins.retain { other => other != id && has_id(order, other) }
+    order.retain { other => other != id }
+    let split = pins_first(order, pins)
+    insert_at(mut split, pinned_count(split, pins), id)
+    if pinned { pins.push(id.clone()) }
+    write_ids(s, PINNED_FILE, pins)?
+    write_ids(s, ORDER_FILE, split)?
+}
+
+/// Copies a note's text (and its image assets, see `Store.copy_assets`) into a new note placed
+/// right after it, unpinned. Returns the new id.
+///
+/// Image references to `<id>.assets/` are rewritten to the copy's own assets dir.
+pub fn Store.duplicate(mut s: Store, id: NoteId) -> NoteId needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    let text = s.load(id)?
+    let draft = draft(s)?
+    // Most notes have no images: skip the copy when there is nothing to copy.
+    if is_dir(s.assets_dir(id)) { s.copy_assets(id, draft.id)? }
+    let rewritten = rewrite_asset_links(text, id, draft.id)
+    place(mut s, move draft, .Some(id.clone()), rewritten)?
+}
+
+// ---- internals ----
+
+priv fn no_note(id: NoteId) -> std.sys.IoError {
+    std.sys.IoError { kind: .NotFound, path: "note ${id.value}" }
+}
+
+priv fn draft(s: Store) -> Draft needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    let pins = read_pinned(s)
+    let order = current_order(s, pins)?
+    let taken = read_ids(s, ORDER_FILE)?
+    for id in order { taken.push(id.clone()) }
+    for id in s.issued { taken.push(id.clone()) }
+    let id = unused_id(s, local_timestamp(std.sys.Clock.wall()), taken)
+    Draft { id, pins, order }
+}
+
+priv fn place(mut s: Store, move d: Draft, after: Option<NoteId>, text: str) -> NoteId needs { std.sys.Fs } fails { std.sys.IoError } {
+    atomic_write(s.dir, note_path(s, d.id)?, text)?
+    s.issued.push(d.id.clone())
+    // New notes are never pinned, so they stay out of the pinned prefix.
+    let at = d.order.len()
+    if after is .Some(a) && index_of(d.order, a) is .Some(i) { at = i + 1 }
+    at = std.num.max(at, pinned_count(d.order, d.pins))
+    insert_at(mut d.order, at, d.id)
+    write_ids(s, ORDER_FILE, d.order)?
+    d.id.clone()
+}
+
+/// Whether `id` can name a file: not empty, hidden, or holding a separator or NUL.
+priv fn valid_id(id: NoteId) -> bool {
+    let name = id.value
+    if name.is_empty() || name.starts_with(".") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '/' || b == '\\' || b == 0 { return false }
+    }
+    true
+}
+
+priv fn note_path(s: Store, id: NoteId) -> str fails { std.sys.IoError } {
+    if !valid_id(id) { fail std.sys.IoError { kind: .Invalid, path: id.value.clone() } }
+    std.path.join(s.dir, "${id.value}$EXTENSION")
+}
+
+/// First id among `base`, `base-2`, `base-3`, ... that is not `taken` and has no file here or in
+/// the trash, so a fresh note never reuses the id of one just deleted.
+priv fn unused_id(s: Store, base: str, taken: [NoteId]) -> NoteId needs { std.sys.Fs } {
+    let trash = std.path.join(s.dir, TRASH_DIR)
+    loop (n: u64 = 1) {
+        let id = NoteId { value: suffixed(base, n) }
+        let file = "${id.value}$EXTENSION"
+        if !has_id(taken, id) && !exists(std.path.join(s.dir, file)) && !exists(std.path.join(trash, file)) { return id }
+        continue(n + 1)
+    }
+}
+
+/// Note files on disk, unordered.
+priv fn scan(s: Store) -> Vec<Entry> needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    let entries: Vec<Entry> = []
+    for item in std.sys.Fs.list(s.dir)? {
+        if !item.name.ends_with(EXTENSION) || item.name.starts_with(".") || item.kind is .Dir { continue }
+        let path = std.path.join(s.dir, item.name)
+        // Follows symlinks; a broken link or a vanished file is skipped.
+        let .Some(st) = stat_follow(path) else { continue }
+        if !(st.kind is .File) { continue }
+        let stem: str = item.name[..item.name.len() - EXTENSION.len()].clone()
+        let created = parse_timestamp(stem) ?? (FileTimes.created(path) ?? st.modified)
+        entries.push(Entry { id: NoteId { value: stem }, created, modified: st.modified })
+    }
+    entries
+}
+
+/// Files on disk in user order: ids from `.order.json` that still exist, then the rest by
+/// creation time.
+priv fn ordered_entries(s: Store) -> Vec<Entry> needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    let entries = scan(s)?
+    let rank: Map<str, u64> = Map.new()
+    for id in read_ids(s, ORDER_FILE)? {
+        if !rank.contains(id.value) { rank.insert(id.value.clone(), rank.len()) }
+    }
+    entries.sort_by { a, b =>
+        let (x, y) = (rank.get(a.id.value) ?? std.u64.MAX, rank.get(b.id.value) ?? std.u64.MAX)
+        if x != y || x != std.u64.MAX { return x.cmp(y) }
+        if a.created != b.created { a.created.cmp(b.created) } else { a.id.cmp(b.id) }
+    }
+    entries
+}
+
+/// Ids on disk in user order, with the `pins` moved (stably) to the front, so the pinned notes are
+/// a prefix of every order written back, even after external edits or a note restored from the
+/// trash.
+priv fn current_order(s: Store, pins: [NoteId]) -> Vec<NoteId> needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    let ids: Vec<NoteId> = []
+    for entry in ordered_entries(s)? { ids.push(entry.id.clone()) }
+    pins_first(ids, pins)
+}
+
+/// `ids` with the pinned ones moved to the front, both groups keeping their order.
+priv fn pins_first(ids: [NoteId], pins: [NoteId]) -> Vec<NoteId> {
+    let out: Vec<NoteId> = Vec.with_capacity(ids.len())
+    for id in ids { if has_id(pins, id) { out.push(id.clone()) } }
+    for id in ids { if !has_id(pins, id) { out.push(id.clone()) } }
+    out
+}
+
+/// Pinned ids; a missing, unparsable or unreadable `.pinned.json` pins nothing, so it never hides
+/// or blocks notes.
+priv fn read_pinned(s: Store) -> Vec<NoteId> needs { std.sys.Fs } {
+    read_ids(s, PINNED_FILE) ?? []
+}
+
+/// A JSON array of ids; missing or unparsable is empty.
+priv fn read_ids(s: Store, file: str) -> Vec<NoteId> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(bytes) = read_if_found(std.path.join(s.dir, file))? else { return [] }
+    let values: Vec<str> = std.json.decode_bytes<Vec<str>>(bytes) ?? []
+    let out: Vec<NoteId> = Vec.with_capacity(values.len())
+    for value in values { out.push(NoteId { value: value.clone() }) }
+    out
+}
+
+/// Writes `ids` as an indented JSON array.
+priv fn write_ids(s: Store, file: str, ids: [NoteId]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    atomic_write(s.dir, std.path.join(s.dir, file), ids_json(ids))?
+}
+
+priv fn ids_json(ids: [NoteId]) -> str {
+    if ids.len() == 0 { return "[]" }
+    let json = "["
+    for i in 0..ids.len() {
+        json.push(if i == 0 { "\n  " } else { ",\n  " })
+        json.push(std.json.encode(ids[i].value))
+    }
+    json.push("\n]")
+    json
+}
+
+/// Points markdown link targets `](<from>.assets/…` (optionally `](<…`) at `<to>.assets/`. Text
+/// outside link targets is left alone.
+priv fn rewrite_asset_links(text: str, from: NoteId, to: NoteId) -> str {
+    let old = "${from.value}$ASSETS_SUFFIX/"
+    let new = "${to.value}$ASSETS_SUFFIX/"
+    let out = std.text.with_capacity(text.len())
+    let at: u64 = 0
+    while std.text.find_sub_in(text, at, text.len(), "](") is .Some(hit) {
+        let target = hit + 2
+        if target < text.len() && text.byte(target) == '<' { target += 1 }
+        out.push(text[at..target])
+        at = target
+        if text[at..].starts_with(old) {
+            out.push(new)
+            at += old.len()
+        }
+    }
+    out.push(text[at..])
+    out
+}
+
+/// Puts `id` at `at`, at most `ids.len()`.
+priv fn insert_at(mut ids: Vec<NoteId>, at: u64, id: NoteId) {
+    ids.push(id.clone())
+    for i in 0..ids.len() - 1 - at {
+        let j = ids.len() - 1 - i
+        ids.swap(j, j - 1)
+    }
+}
+
+/// How many notes of `order` are pinned: the length of its pinned prefix.
+priv fn pinned_count(order: [NoteId], pins: [NoteId]) -> u64 {
+    let n: u64 = 0
+    for id in order { if has_id(pins, id) { n += 1 } }
+    n
+}
+
+priv fn index_of(ids: [NoteId], id: NoteId) -> Option<u64> {
+    for i in 0..ids.len() { if ids[i].value == id.value { return .Some(i) } }
+    .None
+}
+
+priv fn has_id(ids: [NoteId], id: NoteId) -> bool { index_of(ids, id) is .Some(_) }
+
+priv fn suffixed(base: str, n: u64) -> str {
+    if n == 1 { base.clone() } else { "$base-$n" }
+}
+
+/// First non-empty line without markdown markers, or `"Untitled"`.
+///
+/// Block and inline markers are dropped (`## **Plan**` -> `Plan`); separators and fence lines are
+/// skipped. At most 80 characters.
+pub fn title_of(text: str) -> str {
+    let parser = markdown.LineParser {}
+    let at: u64 = 0
+    while at <= text.len() {
+        let end = std.text.find_byte_in(text, at, text.len(), '\n')
+        let line: view str = text[at..end]
+        at = end + 1
+        let info = parser.next(line)
+        let plain = match info.kind {
+            .Blank | .Separator | .Fence => ""
+            _ => info.plain_text(line)
+        }
+        let title: view str = markdown.trim(plain)
+        if title.is_empty() { continue }
+        let cut: u64 = 0
+        let chars: u64 = 0
+        while cut < title.len() && chars < TITLE_MAX_CHARS {
+            cut += std.text.decode_char(title, cut).len
+            chars += 1
+        }
+        return markdown.trim_end(title[..cut]).to_owned()
+    }
+    "Untitled"
+}

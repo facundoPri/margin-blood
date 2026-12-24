@@ -1,0 +1,112 @@
+//! The note window: its size limits, when it hides, and the motion of its
+//! slides and bumps.
+
+namespace prefs
+
+/// The smallest window: (width, height).
+pub const MIN_WINDOW_SIZE: (f32, f32) = (320.0, 200.0)
+
+/// Room above the note's text, under the title bar; below it is
+/// [[PILL_CLEARANCE]].
+pub const EDITOR_INSET_TOP: f32 = TITLE_BAR_HEIGHT
+
+pub const MIN_FONT_SIZE: f32 = 10.0
+pub const MAX_FONT_SIZE: f32 = 28.0
+
+/// `height` within the window's limits: at least [[MIN_WINDOW_SIZE]] tall, at
+/// most `screen` (the visible screen height, when known).
+pub fn clamp_height(height: f32, screen: Option<f32>) -> f32 {
+    let tall = height.max(MIN_WINDOW_SIZE.1)
+    if screen is .Some(limit) { tall.min(limit.max(MIN_WINDOW_SIZE.1)) } else { tall }
+}
+
+/// The window height auto-size asks for a note whose text needs `content`
+/// points: the text between the two insets.
+pub fn auto_height(content: f32) -> f32 { (EDITOR_INSET_TOP + content + PILL_CLEARANCE).to_f64().ceil().to_f32() }
+
+/// The space kept on each side of the centred title: the wider of the close
+/// button and the title bar buttons.
+pub fn title_side_inset() -> f32 {
+    let buttons = 3.0 * TITLE_BUTTON + 2.0 * TITLE_BUTTON_GAP + TITLE_BUTTONS_INSET
+    TITLE_X.max(buttons) + TITLE_BUTTON_GAP * 4.0
+}
+
+const IMAGE_EXTENSIONS: [str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "tiff", "bmp"]
+
+/// Whether a dropped or pasted file is an image, by its extension.
+pub fn is_image_path(path: str) -> bool {
+    let ext = (std.path.extension(path) ?? "").ascii_lower_str()
+    for known in IMAGE_EXTENSIONS {
+        if ext == known { return true }
+    }
+    false
+}
+
+/// Who has the keyboard once key status settled.
+@derive(Copy, Eq, Show)
+pub struct KeyStatus {
+    /// The note window is key.
+    pub note: bool = false
+    /// Whether the popup, if one is open, is key.
+    pub popup: Option<bool> = .None
+    /// A system modal (a file or color panel) has the keyboard.
+    pub modal: bool = false
+}
+
+/// What a change of key window means for the note and its popup.
+@derive(Copy, Eq, Show)
+pub struct KeyChange {
+    pub close_popup: bool = false
+    pub hide: bool = false
+}
+
+/// Decides what to do about it. Key moving between the note and its own popup
+/// never hides the note; the popup closes once it loses key (to the note: a
+/// click on it; to another app: then the note hides too, with `hide_on_blur`).
+pub fn KeyStatus.change(status: KeyStatus, hide_on_blur: bool) -> KeyChange {
+    if status.modal || status.popup == .Some(true) { return KeyChange {} }
+    KeyChange { close_popup: status.popup is .Some(_), hide: !status.note && hide_on_blur }
+}
+
+/// The slide between two notes, driven per frame so it can be interrupted.
+@derive(Copy, Eq, Show)
+pub struct Slide {
+    /// Where the outgoing note started, as a fraction of the width.
+    pub outgoing_from: f32 = 0.0
+    /// +1: the new note enters from the right (next); -1: from the left.
+    pub sign: f32
+}
+
+/// (outgoing x, incoming x) as fractions of the width, `elapsed_ms` in; it ends
+/// after [[SLIDE_MS]].
+pub fn Slide.positions(slide: Slide, elapsed_ms: f32) -> (f32, f32) {
+    let p = ease_out_cubic((elapsed_ms / SLIDE_MS.to_f32()).clamp(0.0, 1.0))
+    (slide.outgoing_from + (-slide.sign - slide.outgoing_from) * p, slide.sign * (1.0 - p))
+}
+
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let rest = 1.0 - t
+    1.0 - rest * rest * rest
+}
+
+/// How long the nudge at the first or last note takes, and how far it goes.
+pub const BUMP_MS: u64 = 260
+const BUMP_PX: f32 = 14.0
+
+/// The note's offset `elapsed_ms` into a bump against the end; 0 once over.
+pub fn bump_offset(sign: f32, elapsed_ms: f32) -> f32 {
+    let t = elapsed_ms / BUMP_MS.to_f32()
+    if t >= 1.0 { return 0.0 }
+    -sign * BUMP_PX * (t * std.f32.PI).to_f64().sin().to_f32() * (1.0 - t)
+}
+
+/// +1 towards the next note, -1 towards the previous one.
+pub fn SwipeDirection.sign(direction: SwipeDirection) -> f32 {
+    match direction {
+        .Next => 1.0,
+        .Previous => -1.0,
+    }
+}
+
+/// The Sparkle channels a build may update from, beyond the default one.
+pub fn allowed_channels(short_version: str) -> Vec<str> { if short_version.contains("-") { ["beta"] } else { [] } }

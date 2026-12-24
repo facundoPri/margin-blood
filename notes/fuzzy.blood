@@ -1,0 +1,308 @@
+/// Fuzzy ranking for the switcher. Text is matched as one folded scalar per char, so positions
+/// are char indices.
+namespace notes
+
+priv const SCORE_MATCH: i64 = 16
+priv const BONUS_CONSECUTIVE: i64 = 18
+priv const BONUS_WORD_START: i64 = 12
+priv const BONUS_FIRST_CHAR: i64 = 8
+/// Bonus per char of a term matched as one contiguous run.
+priv const BONUS_SUBSTRING: i64 = 10
+priv const PENALTY_GAP_START: i64 = 3
+priv const PENALTY_GAP: i64 = 1
+priv const PENALTY_LEADING_MAX: i64 = 15
+/// Title scores count `TITLE_WEIGHT_NUM / TITLE_WEIGHT_DEN` times a body score.
+priv const TITLE_WEIGHT_NUM: i64 = 3
+priv const TITLE_WEIGHT_DEN: i64 = 2
+priv const BONUS_TITLE_PREFIX: i64 = 100
+priv const SNIPPET_CHARS: u64 = 60
+/// Chars of context kept before the match in a snippet.
+priv const SNIPPET_LEAD: u64 = 20
+/// Marks an unreachable cell of the alignment table.
+priv const UNREACHED: i64 = -4611686018427387904
+priv const NEWLINE: u32 = 10
+
+/// One note to search. Borrows its texts.
+@derive(Copy)
+pub struct SearchItem {
+    pub title: view str
+    pub body: view str
+}
+
+@derive(Eq, Show)
+pub struct SearchHit {
+    /// Index into the searched items.
+    pub index: u64
+    pub score: i64
+    /// Char indices in the title that matched (for highlighting).
+    pub title_matches: Vec<u64>
+    /// A short excerpt of the body around the first body match, if the match was in the body.
+    pub snippet: Option<str>
+}
+
+/// Fuzzy search over title + body, best first. An empty query returns every item in order.
+///
+/// Every whitespace-separated query term must match the title (as a subsequence) or the body (as a
+/// substring, or a compact subsequence within one line). Title matches weigh more; contiguous and
+/// word-start matches score higher; a title starting with the query ranks best. Equal scores keep
+/// input order.
+pub fn search(query: str, items: [SearchItem]) -> Vec<SearchHit> {
+    let whole = folded(markdown.trim(query))
+    let terms = split_terms(whole)
+    let hits: Vec<SearchHit> = []
+    let body: Vec<u32> = []
+    for i in 0..items.len() {
+        if terms.len() == 0 {
+            hits.push(SearchHit { index: i, score: 0, title_matches: [], snippet: .None })
+        } else if score_item(i, items[i], terms, whole, mut body) is .Some(hit) {
+            hits.push(hit.clone())
+        }
+    }
+    if terms.len() > 0 {
+        hits.sort_by { a, b => if a.score != b.score { b.score.cmp(a.score) } else { a.index.cmp(b.index) } }
+    }
+    hits
+}
+
+priv fn is_space(c: u32) -> bool { std.text.is_whitespace(std.text.Char(c)) }
+priv fn is_alnum(c: u32) -> bool { std.text.is_alphanumeric(std.text.Char(c)) }
+priv fn lower_of(c: u32) -> u32 { std.text.lower_char(std.text.Char(c)) }
+priv fn upper_of(c: u32) -> u32 { std.text.upper_char(std.text.Char(c)) }
+priv fn is_upper(c: u32) -> bool { lower_of(c) != c && upper_of(c) == c }
+priv fn is_lower(c: u32) -> bool { (upper_of(c) != c && lower_of(c) == c) || is_uncased_lower(c) }
+
+/// Common lowercase letters with no single-letter uppercase: ª º ß ĸ ŉ ǰ and the ﬀ-ﬆ ligatures.
+priv fn is_uncased_lower(c: u32) -> bool {
+    c == 0xaa || c == 0xba || c == 0xdf || c == 0x138 || c == 0x149 || c == 0x1f0 || (c >= 0xfb00 && c <= 0xfb06)
+}
+
+/// Appends the scalars of `s`, case-folded, to `out`.
+priv fn fold_into(s: str, mut out: Vec<u32>) {
+    let at: u64 = 0
+    while at < s.len() {
+        let b = s.byte(at)
+        if b < 128 {
+            out.push(if b >= 'A' && b <= 'Z' { b.to_u32() + 32 } else { b.to_u32() })
+            at += 1
+        } else {
+            let d = std.text.decode_char(s, at)
+            out.push(lower_of(d.c))
+            at += d.len
+        }
+    }
+}
+
+priv fn folded(s: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(s.len())
+    fold_into(s, mut out)
+    out
+}
+
+priv fn split_terms(whole: [u32]) -> Vec<Vec<u32>> {
+    let terms: Vec<Vec<u32>> = []
+    let term: Vec<u32> = []
+    for c in whole {
+        if !is_space(c) {
+            term.push(c)
+        } else if term.len() > 0 {
+            terms.push(std.mem.take(mut term))
+        }
+    }
+    if term.len() > 0 { terms.push(move term) }
+    terms
+}
+
+priv fn is_word_start(text: [u32], i: u64) -> bool {
+    if i == 0 { return true }
+    let (prev, cur) = (text[i - 1], text[i])
+    (!is_alnum(prev) && is_alnum(cur)) || (is_lower(prev) && is_upper(cur))
+}
+
+/// Score of the match at sorted `positions` in `orig`, whose case marks camelCase humps.
+priv fn score_positions(orig: [u32], positions: [u64]) -> i64 {
+    let score: i64 = 0
+    let n = positions.len()
+    for k in 0..n {
+        let pos = positions[k]
+        score += char_score(orig, pos)
+        if k == 0 {
+            score += lead_score(pos)
+        } else if pos == positions[k - 1] + 1 {
+            score += BONUS_CONSECUTIVE
+        } else {
+            score -= gap_penalty(pos - positions[k - 1] - 1)
+        }
+    }
+    if n > 0 && positions[n - 1] - positions[0] + 1 == n { score += BONUS_SUBSTRING * n.to_i64() }
+    score
+}
+
+/// Penalty for `gap >= 1` skipped chars between two matched chars.
+priv fn gap_penalty(gap: u64) -> i64 { PENALTY_GAP_START + (gap.to_i64() - 1) * PENALTY_GAP }
+
+priv fn char_score(orig: [u32], pos: u64) -> i64 { SCORE_MATCH + (if is_word_start(orig, pos) { BONUS_WORD_START } else { 0 }) }
+
+priv fn lead_score(pos: u64) -> i64 { if pos == 0 { BONUS_FIRST_CHAR } else { -std.num.min(pos.to_i64(), PENALTY_LEADING_MAX) } }
+
+/// Best possible raw score of a term of `len` chars (contiguous, word start, first char).
+priv fn perfect_score(len: u64) -> i64 {
+    let n = len.to_i64()
+    n * (SCORE_MATCH + BONUS_SUBSTRING) + BONUS_WORD_START + BONUS_FIRST_CHAR + (n - 1) * BONUS_CONSECUTIVE
+}
+
+priv struct TitleMatch {
+    score: i64
+    positions: Vec<u64>
+}
+
+@derive(Copy)
+priv struct BodyMatch {
+    score: i64
+    start: u64
+}
+
+/// `body` is scratch space, filled only when some term needs the body.
+priv fn score_item(index: u64, item: SearchItem, terms: [Vec<u32>], whole: [u32], mut body: Vec<u32>) -> Option<SearchHit> {
+    let orig: Vec<u32> = []
+    for c: u32 in item.title.chars() { orig.push(c) }
+    let title = folded(item.title)
+    let body_ready = false
+    let score: i64 = 0
+    let matches: Vec<u64> = []
+    let body_hit: Option<u64> = .None
+    for term in terms {
+        let in_title = title_match(orig, title, term)
+        let weighed: Option<i64> = if in_title is .Some(t) { .Some(t.score * TITLE_WEIGHT_NUM / TITLE_WEIGHT_DEN) } else { .None }
+        let in_body: Option<BodyMatch> = .None
+        if !(weighed is .Some(w) && w >= perfect_score(term.len())) {
+            if !body_ready {
+                body.clear()
+                fold_into(item.body, mut body)
+                body_ready = true
+            }
+            in_body = body_match(body, term)
+        }
+        if in_title is .Some(t) && weighed is .Some(w) && !(in_body is .Some(b) && b.score > w) {
+            score += w
+            for p in t.positions { matches.push(p) }
+        } else if in_body is .Some(b) {
+            score += b.score
+            if body_hit is .None { body_hit = .Some(b.start) }
+        } else {
+            return .None
+        }
+    }
+    if whole.len() <= title.len() && title.view_of()[..whole.len()] == whole { score += BONUS_TITLE_PREFIX }
+    let snip: Option<str> = if body_hit is .Some(pos) { .Some(snippet(item.body, body, pos)) } else { .None }
+    .Some(SearchHit { index, score, title_matches: sorted_unique(matches), snippet: snip })
+}
+
+priv fn sorted_unique(xs: Vec<u64>) -> Vec<u64> {
+    let sorted = xs.clone()
+    sorted.sort()
+    let out: Vec<u64> = []
+    for x in sorted { if out.len() == 0 || out[out.len() - 1] != x { out.push(x) } }
+    out
+}
+
+/// Optimal subsequence alignment of `term` in the title.
+priv fn title_match(orig: [u32], text: [u32], term: [u32]) -> Option<TitleMatch> {
+    let (n, m) = (text.len(), term.len())
+    if m == 0 || m > n { return .None }
+    // Row i, column j: the best score of `term[..=i]` with its last char at `text[j]`.
+    let dp: Vec<i64> = std.Vec.filled(n * m, UNREACHED)
+    let came: Vec<u64> = std.Vec.filled(n * m, 0)
+    for j in 0..n { if text[j] == term[0] { dp[j] = char_score(orig, j) + lead_score(j) } }
+    for i in 1..m {
+        let (prev, cur) = ((i - 1) * n, i * n)
+        // Best `dp[prev + k] + k * PENALTY_GAP` over k <= j - 2 (a gap of at least one).
+        let (gap_best, gap_at): (i64, u64) = (UNREACHED, 0)
+        for j in i..n {
+            if j >= 2 && dp[prev + j - 2] > UNREACHED {
+                let cand = dp[prev + j - 2] + (j - 2).to_i64() * PENALTY_GAP
+                if cand > gap_best {
+                    gap_best = cand
+                    gap_at = j - 2
+                }
+            }
+            if text[j] != term[i] { continue }
+            let near = dp[prev + j - 1]
+            let consecutive = if near > UNREACHED { near + BONUS_CONSECUTIVE } else { UNREACHED }
+            // dp[prev + k] - gap_penalty(j - k - 1), the k-dependent part folded into gap_best.
+            let gapped = if gap_best > UNREACHED { gap_best - (j.to_i64() - 1) * PENALTY_GAP - (PENALTY_GAP_START - PENALTY_GAP) } else { UNREACHED }
+            let best = std.num.max(consecutive, gapped)
+            if best == UNREACHED { continue }
+            dp[cur + j] = best + char_score(orig, j)
+            came[cur + j] = if gapped > consecutive { gap_at } else { j - 1 }
+        }
+    }
+    let last = (m - 1) * n
+    let (score, j): (i64, u64) = (UNREACHED, 0)
+    for k in 0..n {
+        if dp[last + k] > score {
+            score = dp[last + k]
+            j = k
+        }
+    }
+    if score == UNREACHED { return .None }
+    let positions: Vec<u64> = std.Vec.filled(m, 0)
+    for back in 0..m {
+        let i = m - 1 - back
+        positions[i] = j
+        j = came[i * n + j]
+    }
+    if positions[m - 1] - positions[0] + 1 == m { score += BONUS_SUBSTRING * m.to_i64() }
+    .Some(TitleMatch { score, positions })
+}
+
+/// Best substring occurrence of `term` in `body`, else the first compact subsequence (within one
+/// line, spanning at most `2 * len + 2` chars).
+priv fn body_match(body: [u32], term: [u32]) -> Option<BodyMatch> {
+    let len = term.len()
+    if len == 0 || len > body.len() { return .None }
+    let first = term[0]
+    let best: Option<BodyMatch> = .None
+    let positions: Vec<u64> = Vec.with_capacity(len)
+    for start in 0..body.len() - len + 1 {
+        if body[start] != first || body[start..start + len] != term { continue }
+        positions.clear()
+        for k in 0..len { positions.push(start + k) }
+        let score = score_positions(body, positions)
+        if !(best is .Some(b) && b.score >= score) { best = .Some(BodyMatch { score, start }) }
+    }
+    if best is .Some(_) { return best }
+    for start in 0..body.len() {
+        if body[start] != first { continue }
+        positions.clear()
+        positions.push(start)
+        for at in start + 1..std.num.min(start + 2 * len + 2, body.len()) {
+            if body[at] == NEWLINE || positions.len() == len { break }
+            if body[at] == term[positions.len()] { positions.push(at) }
+        }
+        if positions.len() == len { return .Some(BodyMatch { score: score_positions(body, positions), start }) }
+    }
+    .None
+}
+
+/// About `SNIPPET_CHARS` chars of the line holding char `pos`, single-line, `…` where cut.
+/// `folded` is `body` char for char.
+priv fn snippet(body: str, folded: [u32], pos: u64) -> str {
+    let line_start = pos
+    while line_start > 0 && folded[line_start - 1] != NEWLINE { line_start -= 1 }
+    let line_end = pos
+    while line_end < folded.len() && folded[line_end] != NEWLINE { line_end += 1 }
+    let lead = std.num.max(pos.saturating_sub(SNIPPET_LEAD), line_start)
+    let end = std.num.min(lead + SNIPPET_CHARS, line_end)
+    let start = std.num.min(std.num.max(end.saturating_sub(SNIPPET_CHARS), line_start), lead)
+    let text = std.text.with_capacity(end - start)
+    let i: u64 = 0
+    for c: u32 in body.chars() {
+        if i >= end { break }
+        if i >= start { text.push_scalar(if is_space(c) { ' ' } else { c }) }
+        i += 1
+    }
+    let out = if start > line_start { "…" } else { "" }
+    out.push(markdown.trim(text))
+    if end < line_end { out.push("…") }
+    out
+}

@@ -1,0 +1,93 @@
+//! The ⌘P notes browser: its sections, its height and its rows' labels.
+
+namespace prefs
+
+pub const BROWSER_PLACEHOLDER: str = "Search for notes…"
+pub const BROWSER_EMPTY_TEXT: str = "No matching notes"
+
+/// Entries for a blank query: "Pinned" and "Notes" sections. `pinned[i]` flags
+/// note `i`.
+pub fn browser_sections(pinned: [bool]) -> Vec<Entry> {
+    let pins: Vec<Entry> = []
+    let rest: Vec<Entry> = []
+    for i in 0..pinned.len {
+        if pinned[i] { pins.push(.Row(i)) } else { rest.push(.Row(i)) }
+    }
+    let entries: Vec<Entry> = []
+    if pins.len() > 0 {
+        entries.push(.Header("Pinned"))
+        for entry in pins { entries.push(entry.clone()) }
+    }
+    if rest.len() > 0 {
+        entries.push(.Header("Notes"))
+        for entry in rest { entries.push(entry.clone()) }
+    }
+    entries
+}
+
+/// Entries for a search: the matching notes, best first, as they come.
+pub fn browser_hits(notes: [u64]) -> Vec<Entry> {
+    let entries: Vec<Entry> = []
+    for note in notes { entries.push(.Row(note)) }
+    entries
+}
+
+/// The browser's height for `entries`: what they take, up to [[BROWSER_SIZE]]'s
+/// height, past which the list scrolls.
+pub fn browser_height(entries: [Entry]) -> f32 {
+    content_height(entries, NOTE_ROW_HEIGHT).min(BROWSER_SIZE.1)
+}
+
+/// A half-open range of bytes.
+@derive(Copy, Eq, Show)
+pub struct ByteRange {
+    pub start: u64
+    pub end: u64
+}
+
+/// Byte ranges for the given char indices, merged when adjacent.
+pub fn char_ranges(text: str, chars: Vec<u64>) -> Vec<ByteRange> {
+    let ranges: Vec<ByteRange> = []
+    let index: u64 = 0
+    let at: u64 = 0
+    while at < text.len {
+        let end = at + text.decode_char(at).len
+        if chars.contains(index) {
+            let last = ranges.len()
+            if last > 0 && ranges[last - 1].end == at {
+                ranges[last - 1].end = end
+            } else {
+                ranges.push(ByteRange { start: at, end })
+            }
+        }
+        index += 1
+        at = end
+    }
+    ranges
+}
+
+/// "1 character", "226 characters".
+pub fn characters_label(count: u64) -> str { if count == 1 { "1 character" } else { "$count characters" } }
+
+const MINUTE: i64 = 60
+const HOUR: i64 = 60 * MINUTE
+const DAY: i64 = 24 * HOUR
+const WEEK: i64 = 7 * DAY
+const MONTH: i64 = 30 * DAY
+const YEAR: i64 = 365 * DAY
+
+/// "Edited 2 hours ago" style label.
+pub fn edited_label(modified: std.time.Timestamp, now: std.time.Timestamp) -> str {
+    let secs = (now.ns - modified.ns) / 1_000_000_000
+    if secs < MINUTE { return "Edited just now" }
+    if secs >= DAY && secs < 2 * DAY { return "Edited yesterday" }
+    let (n, unit) = match secs {
+        s if s < HOUR => (s / MINUTE, "minute"),
+        s if s < DAY => (s / HOUR, "hour"),
+        s if s < WEEK => (s / DAY, "day"),
+        s if s < MONTH => (s / WEEK, "week"),
+        s if s < YEAR => (s / MONTH, "month"),
+        s => (s / YEAR, "year"),
+    }
+    if n == 1 { "Edited 1 $unit ago" } else { "Edited $n ${unit}s ago" }
+}

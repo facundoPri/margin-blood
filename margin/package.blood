@@ -1,0 +1,18 @@
+/// `margin`: the app. Layout, painting, input and windows over Blood's `ui`.
+Package {
+    name: "margin"
+    entry: "margin.main"
+    caps: [.Fs, .Clock, .Env, .Process, .Net, .Stdio]
+    test_caps: [.Fs, .Clock, .Env]
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "buffer" }
+        Dep { name: "calc" }
+        Dep { name: "gore", allow_ffi: true }
+        Dep { name: "markdown" }
+        Dep { name: "notes", caps: [.Clock, .Fs] }
+        Dep { name: "prefs", caps: [.Fs, .Env] }
+    ]
+}

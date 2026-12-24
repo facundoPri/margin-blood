@@ -1,0 +1,102 @@
+/// File helpers shared by the store, its assets and folder moves.
+namespace notes
+
+/// The file's bytes, or `.None` when there is no such file.
+priv fn read_if_found(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None
+        e => fail e
+    }
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool { a == b }
+
+/// Whether anything stands at `path`, a dangling symlink included.
+priv fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Metadata of what `path` leads to, through symlinks.
+priv fn stat_follow(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok()
+}
+
+/// Whether `path` is a directory, or a symlink to one.
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    stat_follow(path) is .Some(st) && st.kind is .Dir
+}
+
+/// Creates `path` (never replacing a file), holding `bytes`, synced. `made` turns true once the
+/// file exists, for the caller's cleanup.
+priv fn write_new(path: str, bytes: [u8], mut made: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o666)?
+    made = true
+    let written = try {
+        std.sys.Fs.write_all(fd, bytes)?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    let closed = try std.sys.Fs.close(move fd)
+    written?
+    closed?
+}
+
+/// Writes `bytes` to a hidden temp file in `dir`, then renames it over `path`, so readers see
+/// either the old or the new content, never a partial file.
+priv fn atomic_write(dir: str, path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name: str = (std.path.file_name_view(path) ?? "note").to_owned()
+    let (pid, nonce) = std.sys.Fs.temp_seed(name)
+    let temp = std.path.join(dir, ".$name.$pid-$nonce.tmp")
+    let made = false
+    try {
+        // Synced before the rename so a crash never leaves an empty file in place.
+        write_new(temp, bytes, mut made)?
+        std.sys.Fs.rename(temp, path)?
+    } catch {
+        e => {
+            if made { std.sys.Fs.remove(temp) ?? () }
+            fail e
+        }
+    }
+}
+
+/// When files were created, which `std.sys.Stat` leaves out.
+pub shareable service FileTimes default FileTimes.Live {
+    /// `.None` where the system does not record it.
+    fn created(path: str) -> Option<std.time.Timestamp>;
+}
+
+/// Records nothing, so notes with foreign names sort by last edit. For virtual filesystems.
+pub layer FileTimes.Unknown: FileTimes {
+    fn created(_path: str) -> Option<std.time.Timestamp> { .None }
+}
+
+/// Asks the kernel: `statx` on Linux, `stat` on macOS.
+pub layer FileTimes.Live: FileTimes needs { std.os.Libc } {
+    fn created(path: str) -> Option<std.time.Timestamp> {
+        try {
+            if std.os.linux() { linux_birth(path)? } else { stamp_of(std.sys.stat_birth(std.os.stat_bytes(path)?)) }
+        } catch {
+            std.os.Errno { .. } => .None
+        }
+    }
+}
+
+priv const STATX_BTIME: u32 = 0x800
+
+priv fn linux_birth(path: str) -> Option<std.time.Timestamp> needs { std.os.Libc } fails { std.os.Errno } {
+    let name = std.bytes.Bytes.new()
+    name.push_str(path)
+    name.push_byte(0)
+    let stx = std.os.zero_statx()
+    let cwd = std.os.DirFd.open_dir(".")?
+    let asked = try cwd.statx_in(name, 0, path.len(), 0, STATX_BTIME, mut stx)
+    std.os.DirFd.close_quiet(move cwd)
+    asked?
+    if stx.mask & STATX_BTIME == 0 { return .None }
+    stamp_of(.Some(std.os.Timespec { sec: stx.btime_sec, nsec: stx.btime_nsec.to_i64() }))
+}
+
+priv fn stamp_of(t: Option<std.os.Timespec>) -> Option<std.time.Timestamp> {
+    let .Some(at) = t else { return .None }
+    .Some(std.time.Timestamp { ns: clamp_seconds(at.sec) * 1_000_000_000 + at.nsec })
+}

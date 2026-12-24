@@ -1,0 +1,132 @@
+//! Margin's own shortcuts: what the window and the editor bind, and the chords
+//! a global hotkey can't take.
+
+namespace prefs
+
+pub struct KeyBinding {
+    /// In [[Keystroke.parse]]'s syntax.
+    pub chord: str
+    pub action: Action
+}
+
+/// The note window's shortcuts.
+pub const WINDOW_KEYS: [KeyBinding; 23] = [
+    KeyBinding { chord: "cmd-n", action: .NewNote },
+    KeyBinding { chord: "cmd-d", action: .DuplicateNote },
+    KeyBinding { chord: "cmd-shift-p", action: .TogglePin },
+    KeyBinding { chord: "cmd-k", action: .ToggleActions },
+    KeyBinding { chord: "cmd-shift-f", action: .ToggleFormatBar },
+    KeyBinding { chord: "cmd-shift-/", action: .ToggleAutoSize },
+    KeyBinding { chord: "cmd-?", action: .ToggleAutoSize },
+    KeyBinding { chord: "cmd-]", action: .NextNote },
+    KeyBinding { chord: "cmd-[", action: .PreviousNote },
+    KeyBinding { chord: "cmd-shift-backspace", action: .DeleteNote },
+    KeyBinding { chord: "cmd-p", action: .ToggleSwitcher },
+    KeyBinding { chord: "escape", action: .Hide },
+    KeyBinding { chord: "cmd-w", action: .Hide },
+    KeyBinding { chord: "cmd-=", action: .ZoomIn },
+    KeyBinding { chord: "cmd-+", action: .ZoomIn },
+    KeyBinding { chord: "cmd-shift-=", action: .ZoomIn },
+    KeyBinding { chord: "cmd--", action: .ZoomOut },
+    KeyBinding { chord: "cmd-0", action: .ZoomReset },
+    KeyBinding { chord: "cmd-,", action: .OpenSettings },
+    KeyBinding { chord: "cmd-q", action: .Quit },
+    KeyBinding { chord: "cmd-shift-b", action: .ToggleBlood },
+    KeyBinding { chord: "ctrl-cmd-s", action: .Splatter },
+    KeyBinding { chord: "cmd-shift-k", action: .WipeClean },
+]
+
+/// The editor's formatting shortcuts. macOS reports ⇧⌘7/8/9 as the shifted
+/// symbol without shift (US layout), so those have two forms.
+pub const EDITOR_KEYS: [KeyBinding; 20] = [
+    KeyBinding { chord: "cmd-b", action: .Bold },
+    KeyBinding { chord: "cmd-i", action: .Italic },
+    KeyBinding { chord: "cmd-e", action: .Code },
+    KeyBinding { chord: "cmd-shift-x", action: .Strike },
+    KeyBinding { chord: "cmd-alt-1", action: .Heading1 },
+    KeyBinding { chord: "cmd-alt-2", action: .Heading2 },
+    KeyBinding { chord: "cmd-alt-3", action: .Heading3 },
+    KeyBinding { chord: "cmd-&", action: .OrderedList },
+    KeyBinding { chord: "cmd-*", action: .BulletList },
+    KeyBinding { chord: "cmd-(", action: .TaskList },
+    KeyBinding { chord: "cmd-shift-7", action: .OrderedList },
+    KeyBinding { chord: "cmd-shift-8", action: .BulletList },
+    KeyBinding { chord: "cmd-shift-9", action: .TaskList },
+    KeyBinding { chord: "cmd-enter", action: .ToggleTask },
+    KeyBinding { chord: "cmd-alt-0", action: .BodyText },
+    KeyBinding { chord: "cmd-l", action: .Link },
+    KeyBinding { chord: "cmd->", action: .Quote },
+    KeyBinding { chord: "cmd-shift-.", action: .Quote },
+    KeyBinding { chord: "cmd-alt-c", action: .CodeBlock },
+    KeyBinding { chord: "cmd-shift-i", action: .InsertImage },
+]
+
+/// Everything else a view of Margin binds: moving and editing in the note, the
+/// panels' lists and Settings.
+pub const OTHER_CHORDS: [str; 51] = [
+    "left",
+    "right",
+    "up",
+    "down",
+    "shift-left",
+    "shift-right",
+    "shift-up",
+    "shift-down",
+    "alt-left",
+    "alt-right",
+    "alt-shift-left",
+    "alt-shift-right",
+    "cmd-left",
+    "cmd-right",
+    "home",
+    "end",
+    "ctrl-a",
+    "ctrl-e",
+    "cmd-shift-left",
+    "cmd-shift-right",
+    "shift-home",
+    "shift-end",
+    "cmd-up",
+    "cmd-down",
+    "cmd-shift-up",
+    "cmd-shift-down",
+    "backspace",
+    "shift-backspace",
+    "delete",
+    "ctrl-d",
+    "alt-backspace",
+    "cmd-backspace",
+    "enter",
+    "shift-enter",
+    "tab",
+    "shift-tab",
+    "cmd-a",
+    "cmd-c",
+    "cmd-x",
+    "cmd-v",
+    "cmd-z",
+    "cmd-shift-z",
+    "escape",
+    "ctrl-cmd-space",
+    "ctrl-p",
+    "ctrl-n",
+    "ctrl-u",
+    "cmd-shift-backspace",
+    "cmd-shift-p",
+    "cmd-,",
+    "cmd-w",
+]
+
+/// Every key binding of Margin as a hotkey, so the global one can't shadow it.
+pub fn in_app_hotkeys() -> Vec<Hotkey> {
+    let out: Vec<Hotkey> = []
+    for binding in WINDOW_KEYS { push_bound(mut out, binding.chord) }
+    for binding in EDITOR_KEYS { push_bound(mut out, binding.chord) }
+    for chord in OTHER_CHORDS { push_bound(mut out, chord) }
+    out
+}
+
+priv fn push_bound(mut out: Vec<Hotkey>, chord: str) {
+    let .Some(stroke) = Keystroke.parse(chord) else { return }
+    if stroke.hotkey() is .Some(hotkey) && !out.contains(hotkey) { out.push(hotkey) }
+}

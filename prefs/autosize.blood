@@ -1,0 +1,118 @@
+//! Fit to Content (window auto-size): when the window height follows the note.
+//!
+//! Only a real text edit (or turning the mode on) resizes the window. Everything
+//! else that moves the note's height (a list item dropped, a rewrap, a zoom, an
+//! image loading) only becomes the new baseline the next edit compares with.
+//! A manual height resize turns the mode off until it is turned on again.
+
+namespace prefs
+
+/// The mode and what it last measured and asked for. Heights are window
+/// heights that fit the note's content, already clamped to the window's
+/// limits (the 200 pt minimum, the screen's visible height).
+@derive(Copy, Eq, Show)
+pub struct AutoSize {
+    /// Persisted as `settings.auto_size`.
+    pub on: bool = false
+    /// The fit last measured: what the next edit is compared with.
+    baseline: Option<f32> = .None
+    /// The window height last asked for, until the frame reaches it or the
+    /// request is cancelled: a frame change to it is never the user's.
+    pub requested: Option<f32> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum SizeEvent {
+    /// ⇧⌘/ or the ⌘K entry "Fit to Content".
+    Toggle
+    /// The note measured after a text edit (typing, a line break, deleting,
+    /// paste, undo): `fit` is the window height its content needs.
+    Edited { fit: f32 }
+    /// The note measured after anything else that moved its height: a list
+    /// item dropped (reordered, nested) or a drag cancelled, an image
+    /// resized or loaded, a rewrap after a width change, a zoom.
+    Reflowed { fit: f32 }
+    /// A note measured for the first time since it was shown (startup, a
+    /// switch to another note).
+    Opened { fit: f32 }
+    /// A list item drag started.
+    DragStarted
+    /// The window was ordered out.
+    Hidden
+    /// The user resized the window by its edge or corner.
+    UserResized { height_changed: bool }
+    /// A frame change Margin or AppKit made (auto-size, the frame restore,
+    /// a screen change).
+    ProgrammaticResized
+}
+
+/// What the window must do after an event.
+@derive(Copy, Eq, Show)
+pub enum SizeAction {
+    None
+    /// Ask for this window height (keeping the top edge).
+    Resize { height: f32 }
+    /// Drop the frame change still queued, if any.
+    Cancel
+}
+
+pub fn AutoSize.new(on: bool) -> AutoSize { AutoSize { on } }
+
+/// The state after `event`, and what the window must do.
+pub fn AutoSize.step(state: AutoSize, event: SizeEvent) -> (AutoSize, SizeAction) {
+    let next = state
+    match event {
+        .Toggle => {
+            next.on = !state.on
+            if next.on { return next.fitted(state.baseline) }
+            next.requested = .None
+            (next, .Cancel)
+        },
+        .Edited { fit } => {
+            next.baseline = .Some(fit)
+            if state.on && state.baseline != .Some(fit) { next.fitted(.Some(fit)) } else { (next, .None) }
+        },
+        .Reflowed { fit } => {
+            next.baseline = .Some(fit)
+            (next, .None)
+        },
+        .Opened { fit } => {
+            next.baseline = .Some(fit)
+            if state.on { next.fitted(.Some(fit)) } else { (next, .None) }
+        },
+        .DragStarted | .Hidden => {
+            next.requested = .None
+            (next, .Cancel)
+        },
+        .UserResized { height_changed } => {
+            if !height_changed { return (next, .None) }
+            next.on = false
+            next.requested = .None
+            (next, .Cancel)
+        },
+        .ProgrammaticResized => {
+            next.requested = .None
+            (next, .None)
+        },
+    }
+}
+
+priv fn AutoSize.fitted(state: AutoSize, fit: Option<f32>) -> (AutoSize, SizeAction) {
+    let .Some(height) = fit else { return (state, .None) }
+    (AutoSize { requested: fit, ..state }, .Resize { height })
+}
+
+/// Classifies a window size change from `prev` to `now` (width, height): the
+/// user's when AppKit is in a live resize (`live`, `.None` without AppKit) and
+/// the height is not the one last asked for (`requested`), a programmatic one
+/// otherwise; `.None` for a move without a size change.
+pub fn classify_resize(prev: (f32, f32), now: (f32, f32), live: Option<bool>, requested: Option<f32>)
+    -> Option<SizeEvent> {
+    let height_changed = sizes_differ(prev.1, now.1)
+    if !height_changed && !sizes_differ(prev.0, now.0) { return .None }
+    let asked = requested is .Some(height) && !sizes_differ(height, now.1)
+    if live == .Some(false) || asked { return .Some(.ProgrammaticResized) }
+    .Some(.UserResized { height_changed })
+}
+
+priv fn sizes_differ(a: f32, b: f32) -> bool { (a - b).abs() >= 0.5 }

@@ -1,0 +1,23 @@
+namespace prefs
+
+test "MARGIN_HOME overrides the support dir" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("MARGIN_HOME", "/demo"), ("HOME", "/home/me")])?) } {
+        assert support_dir() == "/demo"
+        assert notes_dir() == "/demo/notes"
+        assert settings_file() == "/demo/settings.json"
+        assert state_file() == "/demo/state.json"
+        assert rates_file() == "/demo/rates.json"
+    }
+}
+
+test "the support dir is under the home folder" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        let expected = if std.os.target() is .MacOs {
+            "/home/me/Library/Application Support/Margin"
+        } else {
+            "/home/me/.local/share/Margin"
+        }
+        assert support_dir() == expected
+    }
+    provide { std.sys.Env.Empty } { assert support_dir() == "./Margin" }
+}

@@ -1,0 +1,55 @@
+namespace prefs
+
+test "key moving between the note and its popup never hides" {
+    // The popup took key from the note, or is still on its way to it.
+    assert KeyStatus { popup: .Some(true) }.change(true) == KeyChange {}
+    // A click on the note took key back: only the popup closes.
+    assert KeyStatus { note: true, popup: .Some(false) }.change(true) == KeyChange { close_popup: true }
+    // The note alone, key or not, without hide-on-blur: nothing.
+    assert KeyStatus { note: true }.change(true) == KeyChange {}
+    assert KeyStatus {}.change(false) == KeyChange {}
+}
+
+test "another app taking key closes the popup and hides on blur" {
+    assert KeyStatus { popup: .Some(false) }.change(true) == KeyChange { close_popup: true, hide: true }
+    assert KeyStatus { popup: .Some(false) }.change(false) == KeyChange { close_popup: true }
+    assert KeyStatus {}.change(true) == KeyChange { hide: true }
+    // A system modal (open panel, color panel) has key: nothing moves.
+    assert KeyStatus { popup: .Some(false), modal: true }.change(true) == KeyChange {}
+    assert KeyStatus { modal: true }.change(true) == KeyChange {}
+}
+
+test "image paths are recognized by extension" {
+    assert is_image_path("/tmp/a.PNG")
+    assert is_image_path("b.jpeg")
+    assert !is_image_path("notes.md")
+    assert !is_image_path("png")
+}
+
+test "a slide carries the old note out and the new one in" {
+    let next = Slide { sign: 1.0 }
+    assert next.positions(0.0) == (0.0, 1.0)
+    assert next.positions(90.0) == (-0.875, 0.125)
+    assert next.positions(500.0) == (-1.0, 0.0)
+    // Interrupted: it goes on from where the outgoing note was.
+    assert Slide { sign: -1.0, outgoing_from: 0.5 }.positions(0.0) == (0.5, -1.0)
+}
+
+test "a bump leans out and comes back" {
+    assert bump_offset(1.0, 0.0) == 0.0
+    assert close(bump_offset(1.0, 130.0), -7.0)
+    assert bump_offset(-1.0, 65.0) > 0.0
+    assert bump_offset(1.0, 260.0) == 0.0
+}
+
+test "the window's height stays within its limits" {
+    assert clamp_height(100.0, .None) == 200.0
+    assert clamp_height(900.0, .Some(700.0)) == 700.0
+    assert clamp_height(900.0, .Some(100.0)) == 200.0
+    assert auto_height(100.2) == 207.0
+}
+
+test "only betas are offered betas" {
+    assert allowed_channels("0.4.0-beta.1") == ["beta"]
+    assert allowed_channels("0.4.0").len() == 0
+}

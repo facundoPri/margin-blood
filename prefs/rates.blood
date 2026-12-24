@@ -1,0 +1,121 @@
+//! Currency rates: the disk cache of frankfurter.dev's answers, and when to
+//! refresh it. The request itself is the app's part ([[refresh_rates]]).
+
+namespace prefs
+
+/// ECB reference rates (about 30 currencies), quoted against EUR.
+pub const RATES_URL: str = "https://api.frankfurter.dev/v1/latest?base=EUR"
+/// The cache is refreshed when its file is this old.
+pub const MAX_CACHE_AGE_MS: i64 = 12 * 60 * 60 * 1000
+pub const FETCH_TIMEOUT_MS: u64 = 5_000
+/// A cache changed this far in the future means the clock jumped; refresh.
+const CLOCK_SKEW_MS: i64 = 60_000
+
+/// Exchange rates relative to `base` (units of currency per 1 base), by
+/// upper-case ISO code.
+@derive(Eq)
+pub struct Rates {
+    pub base: str
+    pub date: str
+    pub rates: std.BTreeMap<str, f64>
+}
+
+/// Why the rates could not be refreshed.
+@derive(Eq, Show)
+pub struct RatesError {
+    pub why: str
+}
+
+/// Parses an answer from [[RATES_URL]]. Codes are upper-cased; non-positive or
+/// non-finite rates are dropped. `.None` for anything that is not a usable rates
+/// document.
+pub fn Rates.from_response(json: str) -> Option<Rates> {
+    let response = Rates.from_cache(json)?
+    let base = response.base.trim().upper()
+    if !is_currency_code(base) { return .None }
+    let rates: std.BTreeMap<str, f64> = std.BTreeMap.new()
+    for (code, rate) in response.rates.entries_cloned() {
+        if is_currency_code(code) && rate.is_finite() && rate > 0.0 { rates.insert(code.upper(), rate) }
+    }
+    if rates.is_empty() { .None } else { .Some(Rates { base, date: response.date.clone(), rates }) }
+}
+
+/// Reads the cache file's JSON (`{"base":…,"date":…,"rates":{…}}`) as it is.
+pub fn Rates.from_cache(json: str) -> Option<Rates> {
+    let .Ok(file) = try std.json.Value.parse(json) else { return .None }
+    let base = file.get_view("base")?.as_str()?
+    let date = file.get_view("date")?.as_str()?
+    let .Object { keys, values } = file.get_view("rates")? else { return .None }
+    let rates: std.BTreeMap<str, f64> = std.BTreeMap.new()
+    for i in 0..keys.len() { rates.insert(keys[i].clone(), values[i].as_f64()?) }
+    .Some(Rates { base, date, rates })
+}
+
+pub fn Rates.to_json(rates: Rates) -> str {
+    let table = std.json.object()
+    for (code, rate) in rates.rates.entries_cloned() {
+        let text: str = ""
+        text.push_f64_shortest(rate)
+        table.push(code, .Number(std.json.Number { text }))
+    }
+    let file = std.json.object()
+    file.push("base", .Str(rates.base.clone()))
+    file.push("date", .Str(rates.date.clone()))
+    file.push("rates", table.finish())
+    file.finish().encode()
+}
+
+priv fn is_currency_code(code: str) -> bool {
+    if code.len != 3 { return false }
+    for i in 0..3 {
+        let b = code.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) { return false }
+    }
+    true
+}
+
+/// The rates cached at `path`; `.None` when the file is missing or unreadable
+/// (use the embedded snapshot).
+pub fn load_cached_rates(path: str) -> Option<Rates> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    Rates.from_cache(text?)
+}
+
+/// Whether the cache at `path` is missing or [[MAX_CACHE_AGE_MS]] old at `now`
+/// (or implausibly far in the future).
+pub fn rates_need_refresh(path: str, now: std.time.Timestamp) -> bool needs { std.sys.Fs } {
+    let .Ok(stat) = try std.sys.Fs.stat(path) else { return true }
+    let age = now.ns - stat.modified.ns
+    age >= MAX_CACHE_AGE_MS * 1_000_000 || age < -CLOCK_SKEW_MS * 1_000_000
+}
+
+/// Parses an answer and, only if it is valid, caches it at `path`. An invalid
+/// one leaves the existing cache untouched.
+pub fn cache_response(path: str, body: str) -> Rates needs { std.sys.Fs } fails { RatesError } {
+    let .Some(rates) = Rates.from_response(body) else {
+        fail RatesError { why: "unexpected rates response: ${first_chars(body, 200)}" }
+    }
+    write_text_atomic(path, rates.to_json()) catch {
+        std.sys.IoError { kind, .. } => fail RatesError { why: "writing $path: ${kind.message()}" },
+    }
+    rates
+}
+
+/// Fetches the latest rates with `get` (the body of a GET of the URL, within the
+/// milliseconds given; `.None` when it fails) and caches them at `path`.
+/// Blocking: call it from a background task.
+pub fn refresh_rates(path: str, get: |str, u64| -> Option<str>) -> Rates needs { std.sys.Fs } fails { RatesError } {
+    let .Some(body) = get(RATES_URL, FETCH_TIMEOUT_MS) else { fail RatesError { why: "fetching currency rates failed" } }
+    cache_response(path, body)?
+}
+
+priv fn first_chars(text: str, n: u64) -> str {
+    let out: str = ""
+    let taken: u64 = 0
+    for c in text.chars() {
+        if taken == n { break }
+        out.push_char(c)
+        taken += 1
+    }
+    out
+}

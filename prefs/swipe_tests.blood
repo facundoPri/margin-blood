@@ -1,0 +1,107 @@
+namespace prefs
+
+/// Feeds a whole gesture (`Started`, `steps` moves of (dx, dy), `Ended`);
+/// answers what fired.
+priv fn gesture(mut t: SwipeTracker, steps: u64, dx: f32, dy: f32) -> Vec<SwipeDirection> {
+    let out: Vec<SwipeDirection> = []
+    if t.on_scroll(0.0, 0.0, .Started) is .Some(d) { out.push(d) }
+    for _ in 0..steps {
+        if t.on_scroll(dx, dy, .Moved) is .Some(d) { out.push(d) }
+    }
+    if t.on_scroll(0.0, 0.0, .Ended) is .Some(d) { out.push(d) }
+    out
+}
+
+/// A tracker whose gesture has begun.
+priv fn started() -> SwipeTracker {
+    SwipeTracker { active: true }
+}
+
+test "fingers left is next and right is previous" {
+    let t = SwipeTracker {}
+    assert gesture(mut t, 20, -10.0, 0.0) == [.Next]
+    assert gesture(mut t, 20, 10.0, 0.0) == [.Previous]
+}
+
+test "a swipe triggers exactly at the threshold, not before" {
+    let t = started()
+    assert t.on_scroll(-119.0, 0.0, .Moved) is .None
+    assert t.on_scroll(-1.0, 0.0, .Moved) == .Some(.Next)
+}
+
+test "a vertical scroll never triggers" {
+    let t = SwipeTracker {}
+    assert gesture(mut t, 100, 0.0, -15.0).len() == 0
+    // Locked vertical early, sideways drift afterwards still does not swipe.
+    assert t.on_scroll(0.0, 0.0, .Started) is .None
+    assert t.on_scroll(0.0, 20.0, .Moved) is .None
+    assert t.on_scroll(-400.0, 0.0, .Moved) is .None
+    assert t.offset() == 0.0
+}
+
+test "diagonal noise does not trigger" {
+    let t = SwipeTracker {}
+    // Pure diagonal locks vertical.
+    assert gesture(mut t, 50, -10.0, 10.0).len() == 0
+    // Mostly horizontal start, but dy grows so |dx| <= 2|dy| at every step.
+    assert t.on_scroll(0.0, 0.0, .Started) is .None
+    assert t.on_scroll(-13.0, 0.0, .Moved) is .None
+    for _ in 0..30 { assert t.on_scroll(-10.0, 6.0, .Moved) is .None }
+}
+
+test "a diagonal start locks vertical" {
+    let t = started()
+    // Past the lock distance with |dx| > |dy| but not > 2|dy|.
+    assert t.on_scroll(9.0, 8.0, .Moved) is .None
+    assert !t.is_horizontal()
+    assert t.offset() == 0.0
+    // Locked vertical: a long sideways run afterwards never swipes.
+    for _ in 0..30 { assert t.on_scroll(20.0, 0.0, .Moved) is .None }
+    assert !t.has_fired()
+    assert t.offset() == 0.0
+}
+
+test "wheel events without phases never trigger" {
+    let t = SwipeTracker {}
+    for _ in 0..100 { assert t.on_scroll(-50.0, 0.0, .Moved) is .None }
+    assert t.offset() == 0.0
+    // A stray end without a start does nothing either, nor do momentum events
+    // that arrive after the gesture ended.
+    assert t.on_scroll(-500.0, 0.0, .Ended) is .None
+    assert gesture(mut t, 2, -1.0, 0.0).len() == 0
+    assert t.on_scroll(-500.0, 0.0, .Moved) is .None
+}
+
+test "a swipe fires once per gesture and resets on end" {
+    let t = SwipeTracker {}
+    assert gesture(mut t, 200, -10.0, 0.0) == [.Next]
+    // Reversing within one gesture after firing does not fire again.
+    assert t.on_scroll(0.0, 0.0, .Started) is .None
+    assert t.on_scroll(-130.0, 0.0, .Moved) == .Some(.Next)
+    assert t.has_fired()
+    assert t.on_scroll(500.0, 0.0, .Moved) is .None
+    assert t.on_scroll(0.0, 0.0, .Ended) is .None
+    assert !t.has_fired()
+    // The next gesture fires again.
+    assert gesture(mut t, 20, 10.0, 0.0) == [.Previous]
+}
+
+test "the offset follows the fingers, damped, and clears" {
+    let t = started()
+    assert t.on_scroll(-20.0, 0.0, .Moved) is .None
+    let small = t.offset()
+    assert small < 0.0 && small > -20.0
+    assert t.on_scroll(-80.0, 0.0, .Moved) is .None
+    let large = t.offset()
+    assert large < small && large > -MAX_HINT
+    assert t.on_scroll(0.0, 0.0, .Ended) is .None
+    assert t.offset() == 0.0
+}
+
+test "a restart mid-gesture starts fresh" {
+    let t = started()
+    assert t.on_scroll(-100.0, 0.0, .Moved) is .None
+    // "may begin" followed by "began" both map to Started.
+    assert t.on_scroll(0.0, 0.0, .Started) is .None
+    assert t.on_scroll(-100.0, 0.0, .Moved) is .None
+}

@@ -1,0 +1,9 @@
+/// `notes`: the `.md` note store, image assets, moving folders and fuzzy search.
+Package {
+    name: "notes"
+    caps: [.Fs, .Clock]
+    test_caps: [.Fs, .Clock, .Env]
+    // `std.os.Libc`, for file creation times only.
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [Dep { name: "markdown" }]
+}

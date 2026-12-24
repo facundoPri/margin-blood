@@ -1,0 +1,65 @@
+namespace prefs
+
+test "char ranges merge adjacent chars and respect UTF-8" {
+    assert char_ranges("hello", [0, 1, 3]) == [ByteRange { start: 0, end: 2 }, ByteRange { start: 3, end: 4 }]
+    // 'é' is two bytes: char 3 spans bytes 3..5.
+    assert char_ranges("café x", [3, 5]) == [ByteRange { start: 3, end: 5 }, ByteRange { start: 6, end: 7 }]
+    assert char_ranges("abc", [7]).len() == 0
+}
+
+priv fn edited_ago(secs: i64) -> str {
+    let now: i64 = 400 * 86_400
+    edited_label(std.time.Timestamp { ns: (now - secs) * 1_000_000_000 }, std.time.Timestamp { ns: now * 1_000_000_000 })
+}
+
+test "the edited label's buckets" {
+    assert edited_ago(5) == "Edited just now"
+    assert edited_ago(60) == "Edited 1 minute ago"
+    assert edited_ago(3 * 60) == "Edited 3 minutes ago"
+    assert edited_ago(2 * 3600) == "Edited 2 hours ago"
+    assert edited_ago(30 * 3600) == "Edited yesterday"
+    assert edited_ago(3 * 86_400) == "Edited 3 days ago"
+    assert edited_ago(21 * 86_400) == "Edited 3 weeks ago"
+    assert edited_ago(90 * 86_400) == "Edited 3 months ago"
+    assert edited_ago(370 * 86_400) == "Edited 1 year ago"
+    // A clock skew (modified in the future) is not "-1 minutes ago".
+    assert edited_ago(-60) == "Edited just now"
+    assert edited_ago(-3 * 86_400) == "Edited just now"
+}
+
+test "the characters label pluralizes" {
+    assert characters_label(0) == "0 characters"
+    assert characters_label(1) == "1 character"
+    assert characters_label(226) == "226 characters"
+}
+
+test "sections split the pinned notes from the rest" {
+    assert browser_sections([true, false, false]) == [header("Pinned"), .Row(0), header("Notes"), .Row(1), .Row(2)]
+    assert browser_sections([false, false]) == [header("Notes"), .Row(0), .Row(1)]
+    assert browser_sections([true]) == [header("Pinned"), .Row(0)]
+}
+
+test "the browser is as tall as its content up to the cap" {
+    let around = POPOVER_FIELD_HEIGHT + 2.0 * POPOVER_ROW_INSET
+    // No results: the field and the compact "no matching notes" line.
+    assert browser_height([]) == POPOVER_FIELD_HEIGHT + 2.0 * POPOVER_ROW_HEIGHT
+    // One note, one section.
+    assert browser_height(browser_sections([false])) == around + POPOVER_HEADER_HEIGHT + NOTE_ROW_HEIGHT
+    // One pinned note and two others: two headers, 254 pt, not 440.
+    let three = browser_height(browser_sections([true, false, false]))
+    assert three == around + 2.0 * POPOVER_HEADER_HEIGHT + 3.0 * NOTE_ROW_HEIGHT
+    assert three == 254.0
+    // Search hits have no headers.
+    assert browser_height(browser_hits([2, 0])) == around + 2.0 * NOTE_ROW_HEIGHT
+    // Many notes: capped.
+    let many: Vec<bool> = []
+    for _ in 0..40 { many.push(false) }
+    assert browser_height(browser_sections(many)) == BROWSER_SIZE.1
+    // A separator counts its hairline and margins.
+    assert content_height([.Row(0), .Separator, .Row(1)], POPOVER_ROW_HEIGHT)
+        == around + 2.0 * POPOVER_ROW_HEIGHT + 1.0 + POPOVER_ROW_INSET
+}
+
+test "search hits are listed flat, best first" {
+    assert browser_hits([1, 0]) == [.Row(1), .Row(0)]
+}

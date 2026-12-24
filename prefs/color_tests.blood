@@ -1,0 +1,17 @@
+namespace prefs
+
+test "rgb and hsl convert both ways" {
+    for hex in [0x1c1c1effu32, 0x5fd4aeff, 0xff375fff, 0x000000ff, 0xffffffff, 0x0a84ff80] {
+        let c = Rgba.from_hex(hex)
+        let back = c.to_hsla().to_rgb()
+        assert (c.r - back.r).abs() < 0.001
+        assert (c.g - back.g).abs() < 0.001
+        assert (c.b - back.b).abs() < 0.001
+        assert c.a == back.a
+    }
+    let red = Hsla { h: 0.0, s: 1.0, l: 0.5, a: 0.25 }
+    assert red.to_srgb() == (1.0, 0.0, 0.0, 0.25)
+    assert red.opacity(0.5).a == 0.125
+    assert red.opacity(4.0).a == 0.25
+    assert Rgba.from_rgb_hex(0xffffff) == Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+}

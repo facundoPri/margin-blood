@@ -1,0 +1,12 @@
+namespace prefs
+
+test "every icon has an asset of its own" {
+    let paths: Vec<str> = []
+    for icon in ICONS {
+        let path = icon.path()
+        assert path.starts_with("icons/") && path.ends_with(".svg")
+        assert_that(!paths.contains(path), path)
+        paths.push(path)
+    }
+    assert Icon.Trash.path() == "icons/trash-2.svg"
+}

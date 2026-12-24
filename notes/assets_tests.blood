@@ -1,0 +1,145 @@
+/// Image asset tests, ported one for one from the Rust crate's.
+namespace notes
+
+priv const PNG: [u8; 12] = b"\x89PNG\r\n\x1a\nfake"
+
+/// Where asset `relative` is, which must resolve.
+priv fn found(store: Store, relative: str) -> str needs { std.sys.Fs } fails { NotFound } {
+    let .Some(path) = store.resolve_asset(relative) else { fail NotFound {} }
+    path
+}
+
+test "save_image writes unique files beside the note" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let store = Store.open(std.path.join(root, "notes"))?
+        let id = nid("20260101-000000")
+        let a = store.save_image(id, PNG, "PNG")?
+        let b = store.save_image(id, b"other", "png")?
+        assert a.starts_with("20260101-000000.assets/image-") && a.ends_with(".png")
+        // Same second, distinct names.
+        assert a != b
+        let path = found(store, a)?
+        assert std.sys.Fs.read(path)? == PNG
+        assert std.path.parent(path)? == std.sys.Fs.resolve(store.assets_dir(id))?
+        // No temp files are left behind.
+        let names = std.sys.Fs.list(store.assets_dir(id))?
+        assert names.len() == 2
+        for e in names { assert !e.name.starts_with(".") }
+    }
+}
+
+test "save_image rejects unknown types and bad ids" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let store = Store.open(std.path.join(root, "notes"))?
+        let id = nid("20260101-000000")
+        assert failed_as(try store.save_image(id, PNG, "exe"), .Invalid)
+        assert failed_as(try store.save_image(nid("../x"), PNG, "png"), .Invalid)
+        assert !exists(store.assets_dir(id))
+    }
+}
+
+test "import_image copies under a generated name" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let store = Store.open(std.path.join(root, "notes"))?
+        let id = nid("20260101-000000")
+        let source = std.path.join(root, "My Holiday.JPG")
+        put(source, "jpeg bytes")?
+        let rel = store.import_image(id, source)?
+        assert rel.starts_with("20260101-000000.assets/image-")
+        assert rel.ends_with(".jpg") && !rel.contains("Holiday")
+        assert std.sys.Fs.read_text(found(store, rel)?)? == "jpeg bytes"
+        // The original stays.
+        assert exists(source)
+        let text = std.path.join(root, "notes.txt")
+        put(text, "x")?
+        assert failed_as(try store.import_image(id, text), .Invalid)
+        assert failed_as(try store.import_image(id, std.path.join(root, "missing.png")), .NotFound)
+    }
+}
+
+test "resolve_asset never leaves the notes dir" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let store = Store.open(std.path.join(root, "notes"))?
+        std.sys.Fs.make_dir_all(std.path.join(store.dir, "a.assets"))?
+        write(store, "a.assets/x.png", "png")?
+        let real = std.path.join(std.sys.Fs.resolve(store.dir)?, "a.assets/x.png")
+        assert store.resolve_asset("a.assets/x.png") == .Some(real.clone())
+        assert store.resolve_asset("a.assets/./x.png") == .Some(real.clone())
+        assert store.resolve_asset("a.assets/missing.png") is .None
+        put(std.path.join(root, "x.png"), "outside")?
+        for bad in ["", "../x.png", "a.assets/../../x.png", "/etc/passwd", "https://example.com/x.png", "a\\..\\x.png", "./x.png"] {
+            assert store.resolve_asset(bad) is .None
+        }
+    }
+}
+
+test "resolve_asset rejects symlinks out of the notes dir" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let store = Store.open(std.path.join(root, "notes"))?
+        let outside = std.path.join(root, "secret.png")
+        put(outside, "png")?
+        let assets = std.path.join(store.dir, "a.assets")
+        std.sys.Fs.make_dir_all(assets)?
+        std.sys.Fs.symlink(outside, std.path.join(assets, "link.png"))?
+        std.sys.Fs.symlink(root, std.path.join(assets, "dir"))?
+        assert store.resolve_asset("a.assets/link.png") is .None
+        assert store.resolve_asset("a.assets/dir/secret.png") is .None
+        // A link that stays inside resolves to its target.
+        put(std.path.join(assets, "x.png"), "png")?
+        std.sys.Fs.symlink(std.path.join(assets, "x.png"), std.path.join(assets, "inside.png"))?
+        assert store.resolve_asset("a.assets/inside.png") == .Some(std.path.join(std.sys.Fs.resolve(assets)?, "x.png"))
+    }
+}
+
+test "copy_assets duplicates the folder" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let store = Store.open(std.path.join(root, "notes"))?
+        let from = nid("20260101-000000")
+        let to = nid("20260101-000001")
+        store.copy_assets(from, to)?
+        // Nothing to copy.
+        assert !exists(store.assets_dir(to))
+        let rel = store.save_image(from, PNG, "png")?
+        store.copy_assets(from, to)?
+        let copied = rel.replace("20260101-000000.assets", "20260101-000001.assets")
+        assert std.sys.Fs.read(found(store, copied)?)? == PNG
+        // The source stays.
+        assert exists(found(store, rel)?)
+    }
+}
+
+test "duplicate copies the images too" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let store = Store.open(std.path.join(root, "notes"))?
+        let a = store.create(.None, "")?
+        let rel = store.save_image(a, PNG, "png")?
+        store.save(a, "![]($rel)")?
+        let copy = store.duplicate(a)?
+        let text = store.load(copy)?
+        let .Some(path) = markdown.image_ref(text) else { assert false; return }
+        let mine: str = text[path.start..path.end].clone()
+        assert mine.starts_with("${copy.value}.assets/")
+        assert std.sys.Fs.read(found(store, mine)?)? == PNG
+    }
+}

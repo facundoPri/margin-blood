@@ -1,0 +1,11 @@
+//! Everything the pointer can act on.
+
+namespace margin
+
+@derive(Copy, Eq, Show)
+pub enum Target {
+    /// Takes the pointer and does nothing.
+    Surface
+    /// The title bar: moves the window.
+    TitleBar
+}

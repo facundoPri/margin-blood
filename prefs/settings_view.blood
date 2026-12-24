@@ -1,0 +1,75 @@
+//! The Settings panel's metrics and small texts.
+
+namespace prefs
+
+// Metrics of the panel (theme.blood holds the shared ones).
+pub const SETTINGS_PAD_X: f32 = 16.0
+pub const SETTINGS_HEADER_HEIGHT: f32 = 40.0
+pub const SETTINGS_SECTION_GAP: f32 = 20.0
+/// Line pitch of the panel's text: compact, like system settings.
+pub const SETTINGS_LINE_HEIGHT: f32 = 1.25
+pub const SETTINGS_TEXT: f32 = 13.0
+pub const SETTINGS_SMALL_TEXT: f32 = 12.0
+pub const SETTINGS_VALUE_WIDTH: f32 = 40.0
+pub const SETTINGS_HINT_TEXT: f32 = 11.0
+pub const SETTINGS_HEX_FIELD_WIDTH: f32 = 80.0
+pub const SETTINGS_COLOR_SWATCH: f32 = 24.0
+pub const SETTINGS_PRESET_SWATCH: f32 = 16.0
+pub const SETTINGS_TOGGLE_WIDTH: f32 = 32.0
+pub const SETTINGS_TOGGLE_HEIGHT: f32 = 18.0
+pub const SETTINGS_PREVIEW_RADIUS: f32 = 10.0
+pub const SETTINGS_ROW_HEIGHT: f32 = 28.0
+pub const SETTINGS_BUTTON_HEIGHT: f32 = 24.0
+pub const SETTINGS_BUTTON_RADIUS: f32 = 6.0
+pub const SETTINGS_SWATCH_WIDTH: f32 = 60.0
+pub const SETTINGS_SWATCH_HEIGHT: f32 = 30.0
+pub const SETTINGS_CHIP_TEXT: f32 = 11.0
+pub const SETTINGS_SWATCH_RADIUS: f32 = 8.0
+pub const SETTINGS_SLIDER_HEIGHT: f32 = 20.0
+pub const SETTINGS_TRACK_HEIGHT: f32 = 4.0
+pub const SETTINGS_THUMB: f32 = 14.0
+/// A knob's step for ← / → (⇧ for ten).
+pub const KNOB_STEP: f32 = 1.0
+
+/// How the editor names a color and what it says the color affects.
+pub fn ColorRole.meta(role: ColorRole) -> (str, str) {
+    match role {
+        .Material => ("Background", "The window and every surface on it"),
+        .Text => ("Text", "Body text and headings"),
+        .TextDim => ("Secondary", "Hints, meta text and the title"),
+        .Accent => ("Accent", "Caret, selection, links and bullets"),
+        .Result => ("Results", "The answers in the right margin"),
+        .CodeBg => ("Background", "Code blocks and inline code"),
+        .CodeText => ("Text", "Text inside code"),
+        .Task => ("Checkbox", "Task boxes and their check marks"),
+    }
+}
+
+/// The value under `x` on a slider spanning `left..left + width`: the thumb's
+/// center travels from half a thumb inside one end to half a thumb inside the
+/// other. Whole units, clamped to `0..=max`.
+pub fn slider_value(x: f32, left: f32, width: f32, max: f32) -> f32 {
+    let travel = (width - SETTINGS_THUMB).max(1.0)
+    let fraction = ((x - left - SETTINGS_THUMB / 2.0) / travel).clamp(0.0, 1.0)
+    (fraction * max).to_f64().round().to_f32()
+}
+
+/// `~/…` for paths in the home folder.
+pub fn display_path(path: str) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    while home.len > 1 && home.ends_with("/") { home = home[..home.len - 1].clone() }
+    if home == "" || !path.starts_with(home) { return path.clone() }
+    let rest = path[home.len..].clone()
+    if rest == "" { return "~" }
+    if rest.starts_with("/") { "~$rest" } else { path.clone() }
+}
+
+/// A theme tile's name on up to two lines: the first word, then the rest
+/// ("Catppuccin" / "Macchiato"), so built-in names show whole.
+pub fn chip_lines(name: str) -> (str, Option<str>) {
+    let trimmed = name.trim()
+    let .Ok(at) = try trimmed.find(" ") else { return (trimmed, .None) }
+    let first = trimmed[..at].clone()
+    let rest = trimmed[at + 1..].trim()
+    (first, .Some(rest))
+}

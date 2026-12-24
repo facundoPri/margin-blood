@@ -1,0 +1,503 @@
+//! The ⌘K action panel: every command with its shortcut, fuzzy-filtered.
+//!
+//! [[ACTIONS]] is the single table the panel lists; a new command is one entry.
+//! The top level lists the note, view and app commands; "Format…" opens a nested
+//! list of the formatting commands (Inline / Block), and a top-level search also
+//! finds those under a "Format" header.
+
+namespace prefs
+
+/// Everything a shortcut or a row can do: the window runs the first block, the
+/// blood layer the second, the editor the third.
+@derive(Copy, Eq, Show)
+pub enum Action {
+    NewNote
+    DuplicateNote
+    TogglePin
+    ToggleActions
+    ToggleSwitcher
+    ToggleFormatBar
+    ToggleAutoSize
+    PreviousNote
+    NextNote
+    DeleteNote
+    ZoomIn
+    ZoomOut
+    ZoomReset
+    OpenSettings
+    OpenSettingsFile
+    Hide
+    Quit
+
+    ToggleBlood
+    /// A splash now, wherever the caret is.
+    Splatter
+    /// Clears every stain off the note.
+    WipeClean
+
+    Bold
+    Italic
+    Strike
+    Code
+    Link
+    Heading1
+    Heading2
+    Heading3
+    BodyText
+    BulletList
+    OrderedList
+    TaskList
+    ToggleTask
+    Quote
+    CodeBlock
+    InsertImage
+}
+
+/// Rows of one group sit together: separated at the top level, under a header
+/// in the Format list.
+@derive(Copy, Eq, Show)
+pub enum Group {
+    Note
+    Format
+    View
+    Blood
+    Navigate
+    App
+    /// Format list: styles within a line.
+    Inline
+    /// Format list: what a whole line is.
+    Block
+}
+
+/// Rows of the nested Format list rather than the top level.
+pub fn Group.is_format(group: Group) -> bool { group == .Inline || group == .Block }
+
+pub fn Group.title(group: Group) -> str {
+    match group {
+        .Note => "Note",
+        .Format => "Format",
+        .View => "View",
+        .Blood => "Blood",
+        .Navigate => "Navigate",
+        .App => "Margin",
+        .Inline => "Inline",
+        .Block => "Block",
+    }
+}
+
+/// Which list the panel shows.
+@derive(Copy, Eq, Show)
+pub enum Level {
+    Top
+    /// The nested "Format…" list.
+    Format
+}
+
+/// State a two-way action flips; its row shows the alternate label (and icon)
+/// while the state is on.
+@derive(Copy, Eq, Show)
+pub enum Toggle {
+    /// The current note is pinned.
+    Pinned
+    /// The formatting bar is hidden.
+    FormatBarHidden
+    /// The window height follows the note.
+    AutoSize
+    /// Blood mode is on.
+    BloodOn
+}
+
+/// When a row is enabled.
+@derive(Copy, Eq, Show)
+pub enum When {
+    Always
+    /// There is a note before the current one.
+    HasPrevious
+    /// There is a note after the current one.
+    HasNext
+}
+
+/// What a row does when chosen.
+@derive(Copy, Eq, Show)
+pub enum Command {
+    /// Runs the action, as if its shortcut was pressed.
+    Run(Action)
+    /// Opens the nested Format list.
+    OpenFormat
+}
+
+/// A row's look while its toggle's state is on.
+pub struct Alternate {
+    pub toggle: Toggle
+    pub label: str
+    pub icon: Icon
+}
+
+pub struct ActionSpec {
+    pub label: str
+    pub icon: Icon
+    pub toggled: Option<Alternate> = .None
+    /// The keystroke the action is bound to, e.g. `"cmd-shift-p"`.
+    pub keystroke: Option<str> = .None
+    pub group: Group
+    pub when: When = .Always
+    pub command: Command
+}
+
+/// Every command, in panel order (groups are contiguous).
+pub const ACTIONS: [ActionSpec; 36] = [
+    ActionSpec { label: "New Note", icon: .Plus, keystroke: .Some("cmd-n"), group: .Note, command: .Run(.NewNote) },
+    ActionSpec {
+        label: "Duplicate Note",
+        icon: .Duplicate,
+        keystroke: .Some("cmd-d"),
+        group: .Note,
+        command: .Run(.DuplicateNote),
+    },
+    ActionSpec {
+        label: "Pin Note",
+        icon: .Pin,
+        toggled: .Some(Alternate { toggle: .Pinned, label: "Unpin Note", icon: .PinOff }),
+        keystroke: .Some("cmd-shift-p"),
+        group: .Note,
+        command: .Run(.TogglePin),
+    },
+    ActionSpec {
+        label: "Browse Notes",
+        icon: .Notes,
+        keystroke: .Some("cmd-p"),
+        group: .Note,
+        command: .Run(.ToggleSwitcher),
+    },
+    ActionSpec {
+        label: "Settings",
+        icon: .Settings,
+        keystroke: .Some("cmd-,"),
+        group: .Note,
+        command: .Run(.OpenSettings),
+    },
+    ActionSpec { label: "Format…", icon: .Type, group: .Format, command: .OpenFormat },
+    ActionSpec {
+        label: "Hide Formatting Bar",
+        icon: .PanelBottom,
+        toggled: .Some(Alternate { toggle: .FormatBarHidden, label: "Show Formatting Bar", icon: .PanelBottom }),
+        keystroke: .Some("cmd-shift-f"),
+        group: .Format,
+        command: .Run(.ToggleFormatBar),
+    },
+    ActionSpec {
+        label: "Enable Fit to Content",
+        icon: .MoveVertical,
+        toggled: .Some(Alternate { toggle: .AutoSize, label: "Disable Fit to Content", icon: .MoveVertical }),
+        keystroke: .Some("cmd-shift-/"),
+        group: .Format,
+        command: .Run(.ToggleAutoSize),
+    },
+    ActionSpec { label: "Zoom In", icon: .ZoomIn, keystroke: .Some("cmd-="), group: .View, command: .Run(.ZoomIn) },
+    ActionSpec {
+        label: "Zoom Out",
+        icon: .ZoomOut,
+        keystroke: .Some("cmd--"),
+        group: .View,
+        command: .Run(.ZoomOut),
+    },
+    ActionSpec {
+        label: "Actual Size",
+        icon: .RotateCcw,
+        keystroke: .Some("cmd-0"),
+        group: .View,
+        command: .Run(.ZoomReset),
+    },
+    // The blood edition's.
+    ActionSpec {
+        label: "Blood Mode",
+        icon: .Droplet,
+        toggled: .Some(Alternate { toggle: .BloodOn, label: "Leave Blood Mode", icon: .DropletOff }),
+        keystroke: .Some("cmd-shift-b"),
+        group: .Blood,
+        command: .Run(.ToggleBlood),
+    },
+    ActionSpec {
+        label: "Splatter",
+        icon: .Droplets,
+        keystroke: .Some("ctrl-cmd-s"),
+        group: .Blood,
+        command: .Run(.Splatter),
+    },
+    ActionSpec {
+        label: "Wipe Clean",
+        icon: .Eraser,
+        keystroke: .Some("cmd-shift-k"),
+        group: .Blood,
+        command: .Run(.WipeClean),
+    },
+    ActionSpec {
+        label: "Delete Note",
+        icon: .Trash,
+        keystroke: .Some("cmd-shift-backspace"),
+        group: .Navigate,
+        command: .Run(.DeleteNote),
+    },
+    ActionSpec {
+        label: "Previous Note",
+        icon: .ArrowLeft,
+        keystroke: .Some("cmd-["),
+        group: .Navigate,
+        when: .HasPrevious,
+        command: .Run(.PreviousNote),
+    },
+    ActionSpec {
+        label: "Next Note",
+        icon: .ArrowRight,
+        keystroke: .Some("cmd-]"),
+        group: .Navigate,
+        when: .HasNext,
+        command: .Run(.NextNote),
+    },
+    ActionSpec { label: "Open settings.json", icon: .Notes, group: .App, command: .Run(.OpenSettingsFile) },
+    ActionSpec { label: "Hide Margin", icon: .EyeOff, keystroke: .Some("escape"), group: .App, command: .Run(.Hide) },
+    ActionSpec { label: "Quit Margin", icon: .Power, keystroke: .Some("cmd-q"), group: .App, command: .Run(.Quit) },
+    ActionSpec { label: "Bold", icon: .Bold, keystroke: .Some("cmd-b"), group: .Inline, command: .Run(.Bold) },
+    ActionSpec { label: "Italic", icon: .Italic, keystroke: .Some("cmd-i"), group: .Inline, command: .Run(.Italic) },
+    ActionSpec {
+        label: "Strikethrough",
+        icon: .Strikethrough,
+        keystroke: .Some("cmd-shift-x"),
+        group: .Inline,
+        command: .Run(.Strike),
+    },
+    ActionSpec { label: "Inline Code", icon: .Code, keystroke: .Some("cmd-e"), group: .Inline, command: .Run(.Code) },
+    ActionSpec { label: "Add Link", icon: .Link, keystroke: .Some("cmd-l"), group: .Inline, command: .Run(.Link) },
+    ActionSpec {
+        label: "Heading 1",
+        icon: .Heading1,
+        keystroke: .Some("cmd-alt-1"),
+        group: .Block,
+        command: .Run(.Heading1),
+    },
+    ActionSpec {
+        label: "Heading 2",
+        icon: .Heading2,
+        keystroke: .Some("cmd-alt-2"),
+        group: .Block,
+        command: .Run(.Heading2),
+    },
+    ActionSpec {
+        label: "Heading 3",
+        icon: .Heading3,
+        keystroke: .Some("cmd-alt-3"),
+        group: .Block,
+        command: .Run(.Heading3),
+    },
+    ActionSpec {
+        label: "Body Text",
+        icon: .TextCursor,
+        keystroke: .Some("cmd-alt-0"),
+        group: .Block,
+        command: .Run(.BodyText),
+    },
+    ActionSpec {
+        label: "Bulleted List",
+        icon: .List,
+        keystroke: .Some("cmd-shift-8"),
+        group: .Block,
+        command: .Run(.BulletList),
+    },
+    ActionSpec {
+        label: "Numbered List",
+        icon: .ListOrdered,
+        keystroke: .Some("cmd-shift-7"),
+        group: .Block,
+        command: .Run(.OrderedList),
+    },
+    ActionSpec {
+        label: "Task List",
+        icon: .ListTodo,
+        keystroke: .Some("cmd-shift-9"),
+        group: .Block,
+        command: .Run(.TaskList),
+    },
+    ActionSpec {
+        label: "Toggle Task",
+        icon: .SquareCheck,
+        keystroke: .Some("cmd-enter"),
+        group: .Block,
+        command: .Run(.ToggleTask),
+    },
+    ActionSpec {
+        label: "Quote",
+        icon: .Quote,
+        keystroke: .Some("cmd-shift-."),
+        group: .Block,
+        command: .Run(.Quote),
+    },
+    ActionSpec {
+        label: "Code Block",
+        icon: .CodeBlock,
+        keystroke: .Some("cmd-alt-c"),
+        group: .Block,
+        command: .Run(.CodeBlock),
+    },
+    ActionSpec {
+        label: "Insert Image…",
+        icon: .Image,
+        keystroke: .Some("cmd-shift-i"),
+        group: .Block,
+        command: .Run(.InsertImage),
+    },
+]
+
+/// What the rows depend on.
+@derive(Copy, Eq, Show)
+pub struct ActionState {
+    pub pinned: bool = false
+    pub format_bar_hidden: bool = false
+    pub auto_size: bool = false
+    pub blood_on: bool = false
+    pub has_previous: bool = false
+    pub has_next: bool = false
+}
+
+priv fn ActionState.is_on(state: ActionState, toggle: Toggle) -> bool {
+    match toggle {
+        .Pinned => state.pinned,
+        .FormatBarHidden => state.format_bar_hidden,
+        .AutoSize => state.auto_size,
+        .BloodOn => state.blood_on,
+    }
+}
+
+pub fn ActionSpec.shown_label(spec: ActionSpec, state: ActionState) -> str {
+    if spec.toggled is .Some(alternate) && state.is_on(alternate.toggle) { return alternate.label.clone() }
+    spec.label.clone()
+}
+
+pub fn ActionSpec.shown_icon(spec: ActionSpec, state: ActionState) -> Icon {
+    if spec.toggled is .Some(alternate) && state.is_on(alternate.toggle) { return alternate.icon }
+    spec.icon
+}
+
+pub fn ActionSpec.enabled(spec: ActionSpec, state: ActionState) -> bool {
+    match spec.when {
+        .Always => true,
+        .HasPrevious => state.has_previous,
+        .HasNext => state.has_next,
+    }
+}
+
+/// Entries of `level` for `query` (rows are [[ACTIONS]] indices).
+///
+/// Blank query: the level's rows in table order, groups separated at the top
+/// level and under headers in the Format list. Otherwise the fuzzy matches, best
+/// first; at the top level the format commands match too, listed after the
+/// others under a "Format" header.
+pub fn filter_actions(query: str, state: ActionState, level: Level) -> Vec<Entry> {
+    let typed = query.trim()
+    if typed == "" { return level_entries(level) }
+    let entries = matching_rows(typed, state, level == .Format)
+    if level == .Top {
+        let format = matching_rows(typed, state, true)
+        if format.len() > 0 {
+            entries.push(.Header(Group.Format.title()))
+            for entry in format { entries.push(entry.clone()) }
+        }
+    }
+    entries
+}
+
+priv fn level_entries(level: Level) -> Vec<Entry> {
+    let entries: Vec<Entry> = []
+    let previous: Option<Group> = .None
+    for i in 0..ACTIONS.len {
+        let group = ACTIONS[i].group
+        if group.is_format() != (level == .Format) { continue }
+        if previous != .Some(group) {
+            match level {
+                .Top => if previous is .Some(_) { entries.push(.Separator) },
+                .Format => entries.push(.Header(group.title())),
+            }
+            previous = .Some(group)
+        }
+        entries.push(.Row(i))
+    }
+    entries
+}
+
+priv fn matching_rows(query: str, state: ActionState, format: bool) -> Vec<Entry> {
+    let rows: Vec<u64> = []
+    let titles: Vec<str> = []
+    for i in 0..ACTIONS.len {
+        if ACTIONS[i].group.is_format() != format { continue }
+        rows.push(i)
+        titles.push(ACTIONS[i].shown_label(state))
+    }
+    let entries: Vec<Entry> = []
+    for hit in search_titles(query, titles) { entries.push(.Row(rows[hit.index])) }
+    entries
+}
+
+/// `"cmd-shift-p"` → `"⇧⌘P"`, modifiers in macOS order (⌃⌥⇧⌘).
+pub fn shortcut_label(keystroke: str) -> str {
+    let .Some(stroke) = Keystroke.parse(keystroke) else { return keystroke.clone() }
+    let label = stroke.mods.glyphs()
+    match stroke.key {
+        "backspace" => label.push("⌫"),
+        "enter" => label.push("↩"),
+        "escape" => label.push("Esc"),
+        "space" => label.push("Space"),
+        "tab" => label.push("⇥"),
+        "up" => label.push("↑"),
+        "down" => label.push("↓"),
+        "left" => label.push("←"),
+        "right" => label.push("→"),
+        key => label.push(key.upper()),
+    }
+    label
+}
+
+pub const ACTIONS_EMPTY_TEXT: str = "No matching actions"
+
+/// The panel's list: what the rows depend on and which level shows.
+@derive(Copy, Eq, Show)
+pub struct ActionList {
+    pub state: ActionState
+    pub level: Level = .Top
+}
+
+pub fn ActionList.placeholder(list: ActionList) -> str {
+    match list.level {
+        .Top => "Search for actions…",
+        .Format => "Format as…",
+    }
+}
+
+pub fn ActionList.entries(list: ActionList, query: str) -> Vec<Entry> { filter_actions(query, list.state, list.level) }
+
+/// Labels of the listed rows, in order.
+pub fn ActionList.labels(list: ActionList, entries: [Entry]) -> Vec<str> {
+    let labels: Vec<str> = []
+    for i in 0..entries.len {
+        if row_at(entries, i) is .Some(row) { labels.push(ACTIONS[row].shown_label(list.state)) }
+    }
+    labels
+}
+
+/// Opens the list behind `row`; false when it has none (it is confirmed
+/// instead).
+pub fn ActionList.open(mut list: ActionList, row: u64) -> bool {
+    if list.level != .Top || ACTIONS[row].command != .OpenFormat { return false }
+    list.level = .Format
+    true
+}
+
+/// Back to the top level; false when already there (the panel closes instead).
+pub fn ActionList.back(mut list: ActionList) -> bool {
+    let nested = list.level != .Top
+    list.level = .Top
+    nested
+}
+
+/// The action choosing `row` runs; `.None` when it opens a list.
+pub fn ActionList.confirm(list: ActionList, row: u64) -> Option<Action> {
+    if ACTIONS[row].command is .Run(action) { .Some(action) } else { .None }
+}

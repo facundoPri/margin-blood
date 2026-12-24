@@ -1,0 +1,559 @@
+//! User settings (`settings.json`) and UI state (`state.json`), in the format
+//! the Rust edition reads and writes.
+
+namespace prefs
+
+/// The default light theme: daylight glass with Margin's green accent.
+pub const DEFAULT_LIGHT_THEME: str = "Daylight"
+
+/// Which appearance Margin shows.
+@derive(Copy, Eq, Show)
+pub enum Appearance {
+    /// Follow macOS, live (Auto included).
+    System
+    Light
+    Dark
+}
+
+/// The theme slot shown when macOS is (`system_dark`) or is not dark.
+pub fn Appearance.slot(appearance: Appearance, system_dark: bool) -> Slot {
+    match appearance {
+        .Light => .Light,
+        .Dark => .Dark,
+        .System => if system_dark { .Dark } else { .Light },
+    }
+}
+
+/// One of the two theme slots: the theme for light, the theme for dark.
+@derive(Copy, Eq, Show)
+pub enum Slot {
+    Light
+    Dark
+}
+
+pub const SLOTS: [Slot; 2] = [Slot.Light, Slot.Dark]
+
+/// The built-in a slot falls back to.
+pub fn Slot.default_theme(slot: Slot) -> str {
+    match slot {
+        .Light => DEFAULT_LIGHT_THEME,
+        .Dark => DEFAULT_THEME,
+    }
+}
+
+/// The setting holding the slot's theme name.
+pub fn Slot.key(slot: Slot) -> SettingKey {
+    match slot {
+        .Light => .LightTheme,
+        .Dark => .DarkTheme,
+    }
+}
+
+/// Where the accent color comes from.
+@derive(Copy, Eq, Show)
+pub enum AccentSource {
+    /// The theme's own accent.
+    Theme
+    /// The macOS accent color (System Settings → Appearance), live.
+    System
+}
+
+/// How Margin looks, as chosen in Settings: everything but the themes
+/// themselves.
+@derive(Eq, Show)
+pub struct Look {
+    pub appearance: Appearance = .System
+    pub light_theme: str = "Daylight"
+    pub dark_theme: str = "Margin"
+    pub accent: AccentSource = .Theme
+}
+
+pub fn Look.theme(look: Look, slot: Slot) -> str {
+    match slot {
+        .Light => look.light_theme.clone(),
+        .Dark => look.dark_theme.clone(),
+    }
+}
+
+pub fn Look.set_theme(mut look: Look, slot: Slot, name: str) {
+    match slot {
+        .Light => { look.light_theme = name.clone() },
+        .Dark => { look.dark_theme = name.clone() },
+    }
+}
+
+/// Points every slot naming `from` at `to` (a renamed theme).
+pub fn Look.rename_theme(mut look: Look, from: str, to: str) {
+    for slot in SLOTS {
+        if look.theme(slot) == from { look.set_theme(slot, to) }
+    }
+}
+
+/// Points every slot naming `name` at that slot's default (a deleted theme).
+pub fn Look.forget_theme(mut look: Look, name: str) {
+    for slot in SLOTS {
+        if look.theme(slot) == name { look.set_theme(slot, slot.default_theme()) }
+    }
+}
+
+/// Blood mode: what the blood edition paints over the note, and how much.
+@derive(Copy, Eq, Show)
+pub struct BloodSettings {
+    pub enabled: bool = true
+    /// How much blood, 0–1.
+    pub intensity: f32 = 0.6
+    /// Drips run down from the splatter.
+    pub drips: bool = true
+    /// The accent pulses with a heartbeat.
+    pub heartbeat: bool = true
+    /// Splatter appears still, without motion.
+    pub reduce_motion: bool = false
+    pub sound: bool = false
+}
+
+pub fn BloodSettings.to_value(blood: BloodSettings) -> std.json.Value {
+    let o = std.json.object()
+    o.push("enabled", .Bool(blood.enabled))
+    o.push("intensity", json_number(blood.intensity))
+    o.push("drips", .Bool(blood.drips))
+    o.push("heartbeat", .Bool(blood.heartbeat))
+    o.push("reduce_motion", .Bool(blood.reduce_motion))
+    o.push("sound", .Bool(blood.sound))
+    o.finish()
+}
+
+/// Reads the `blood` object. A field that is missing or of the wrong shape
+/// takes its default without costing the others; `intensity` is clamped to 0–1.
+pub fn BloodSettings.from_value(value: std.json.Value) -> BloodSettings fails { BadSetting } {
+    if !value.is_object() { fail BadSetting { why: "expected an object" } }
+    let d = BloodSettings {}
+    let intensity = field_or(value, "intensity", d.intensity)
+    BloodSettings {
+        enabled: flag_or(value, "enabled", d.enabled),
+        intensity: if intensity.is_finite() { intensity.clamp(0.0, 1.0) } else { d.intensity },
+        drips: flag_or(value, "drips", d.drips),
+        heartbeat: flag_or(value, "heartbeat", d.heartbeat),
+        reduce_motion: flag_or(value, "reduce_motion", d.reduce_motion),
+        sound: flag_or(value, "sound", d.sound),
+    }
+}
+
+priv fn flag_or(object: std.json.Value, key: str, default: bool) -> bool {
+    let .Some(field) = object.get_view(key) else { return default }
+    field.as_bool() ?? default
+}
+
+priv fn field_or(object: std.json.Value, key: str, default: f32) -> f32 {
+    let .Some(field) = object.get_view(key) else { return default }
+    let .Some(x) = field.as_f64() else { return default }
+    x.to_f32()
+}
+
+@derive(Eq, Show)
+pub struct Settings {
+    /// Global toggle shortcut, `global-hotkey` syntax (e.g. `"ctrl+cmd+KeyN"`).
+    pub hotkey: str = "ctrl+cmd+KeyN"
+    pub font_size: f32 = BODY_FONT_SIZE
+    /// Hide the window when it loses focus (another app is clicked).
+    pub hide_on_blur: bool = false
+    /// Show the formatting pill over the bottom of the note (⇧⌘F toggles it).
+    pub show_format_bar: bool = true
+    /// The formatting pill is folded down to its "Aa" button.
+    pub format_bar_collapsed: bool = false
+    /// The window height follows the note's content (⇧⌘/ toggles it).
+    pub auto_size: bool = false
+    /// The single theme name of Margin before 0.4.0-beta.4. Read once to migrate
+    /// into `appearance` and the two theme slots, then never written again,
+    /// so going back to an older version still shows the theme it had.
+    pub theme: str = "Margin"
+    /// Light, Dark, or follow macOS (System).
+    pub appearance: Appearance = .System
+    /// The theme shown while the appearance is light: a built-in one or one
+    /// of `custom_themes`.
+    pub light_theme: str = "Daylight"
+    /// The theme shown while the appearance is dark.
+    pub dark_theme: str = "Margin"
+    /// Where the accent comes from: the theme, or the macOS accent color.
+    pub accent: AccentSource = .Theme
+    /// Themes made in Settings (built-ins are not stored).
+    pub custom_themes: Vec<ThemeSpec> = []
+    /// Where the notes live; `.None` is the default folder under the support dir.
+    pub notes_dir: Option<str> = .None
+    pub blood: BloodSettings = BloodSettings {}
+}
+
+/// A field of `settings.json`.
+@derive(Copy, Eq, Show)
+pub enum SettingKey {
+    Hotkey
+    FontSize
+    HideOnBlur
+    ShowFormatBar
+    FormatBarCollapsed
+    AutoSize
+    Theme
+    Appearance
+    LightTheme
+    DarkTheme
+    Accent
+    CustomThemes
+    NotesDir
+    Blood
+}
+
+/// Every setting, in the order the file lists them.
+pub const SETTING_KEYS: [SettingKey; 14] = [
+    SettingKey.Hotkey,
+    SettingKey.FontSize,
+    SettingKey.HideOnBlur,
+    SettingKey.ShowFormatBar,
+    SettingKey.FormatBarCollapsed,
+    SettingKey.AutoSize,
+    SettingKey.Theme,
+    SettingKey.Appearance,
+    SettingKey.LightTheme,
+    SettingKey.DarkTheme,
+    SettingKey.Accent,
+    SettingKey.CustomThemes,
+    SettingKey.NotesDir,
+    SettingKey.Blood,
+]
+
+/// The settings of a [[Look]], all absent from a file written before
+/// 0.4.0-beta.4.
+const LOOK_KEYS: [SettingKey; 4] =
+    [SettingKey.Appearance, SettingKey.LightTheme, SettingKey.DarkTheme, SettingKey.Accent]
+
+/// The key in `settings.json`.
+pub fn SettingKey.name(key: SettingKey) -> str {
+    match key {
+        .Hotkey => "hotkey",
+        .FontSize => "font_size",
+        .HideOnBlur => "hide_on_blur",
+        .ShowFormatBar => "show_format_bar",
+        .FormatBarCollapsed => "format_bar_collapsed",
+        .AutoSize => "auto_size",
+        .Theme => "theme",
+        .Appearance => "appearance",
+        .LightTheme => "light_theme",
+        .DarkTheme => "dark_theme",
+        .Accent => "accent",
+        .CustomThemes => "custom_themes",
+        .NotesDir => "notes_dir",
+        .Blood => "blood",
+    }
+}
+
+/// One setting as the file holds it.
+priv fn Settings.field_value(s: Settings, key: SettingKey) -> std.json.Value {
+    match key {
+        .Hotkey => .Str(s.hotkey.clone()),
+        .FontSize => json_number(s.font_size),
+        .HideOnBlur => .Bool(s.hide_on_blur),
+        .ShowFormatBar => .Bool(s.show_format_bar),
+        .FormatBarCollapsed => .Bool(s.format_bar_collapsed),
+        .AutoSize => .Bool(s.auto_size),
+        .Theme => .Str(s.theme.clone()),
+        .Appearance => .Str(match s.appearance {
+            .System => "System",
+            .Light => "Light",
+            .Dark => "Dark",
+        }),
+        .LightTheme => .Str(s.light_theme.clone()),
+        .DarkTheme => .Str(s.dark_theme.clone()),
+        .Accent => .Str(match s.accent {
+            .Theme => "Theme",
+            .System => "System",
+        }),
+        .CustomThemes => {
+            let items: buf<std.json.Value> = std.buf.new()
+            for theme in s.custom_themes { items.push(theme.to_value()) }
+            .List(items)
+        },
+        .NotesDir => if s.notes_dir is .Some(dir) { .Str(dir.clone()) } else { .Null },
+        .Blood => s.blood.to_value(),
+    }
+}
+
+/// Takes one setting from the file; one that does not load whole fails and
+/// changes nothing.
+priv fn Settings.read_field(mut s: Settings, key: SettingKey, v: std.json.Value) fails { BadSetting } {
+    match key {
+        .Hotkey => { s.hotkey = json_str(v)? },
+        .FontSize => { s.font_size = json_f32(v)? },
+        .HideOnBlur => { s.hide_on_blur = json_bool(v)? },
+        .ShowFormatBar => { s.show_format_bar = json_bool(v)? },
+        .FormatBarCollapsed => { s.format_bar_collapsed = json_bool(v)? },
+        .AutoSize => { s.auto_size = json_bool(v)? },
+        .Theme => { s.theme = json_str(v)? },
+        .Appearance => {
+            s.appearance = match json_str(v)? {
+                "System" => .System,
+                "Light" => .Light,
+                "Dark" => .Dark,
+                _ => fail BadSetting { why: "expected System, Light or Dark" },
+            }
+        },
+        .LightTheme => { s.light_theme = json_str(v)? },
+        .DarkTheme => { s.dark_theme = json_str(v)? },
+        .Accent => {
+            s.accent = match json_str(v)? {
+                "Theme" => .Theme,
+                "System" => .System,
+                _ => fail BadSetting { why: "expected Theme or System" },
+            }
+        },
+        .CustomThemes => {
+            if !v.is_array() { fail BadSetting { why: "expected a list of themes" } }
+            let themes: Vec<ThemeSpec> = []
+            for i in 0..v.len() {
+                if v.at_view(i) is .Some(item) { themes.push(ThemeSpec.from_value(item)?) }
+            }
+            s.custom_themes = themes
+        },
+        .NotesDir => { s.notes_dir = if v.is_null() { .None } else { .Some(json_str(v)?) } },
+        .Blood => { s.blood = BloodSettings.from_value(v)? },
+    }
+}
+
+pub fn Settings.to_value(s: Settings) -> std.json.Value {
+    let o = std.json.object()
+    for key in SETTING_KEYS { o.push(key.name(), s.field_value(key)) }
+    o.finish()
+}
+
+/// Reads settings field by field. Missing fields take their defaults and
+/// unknown ones are ignored, so files written by older or newer versions still
+/// load. A field that does not load takes its default without costing the
+/// others; of the custom themes only those that do not load are skipped. Each
+/// thing left out adds a line to `problems`.
+pub fn Settings.from_value(file: std.json.Value, mut problems: Vec<str>) -> Settings {
+    let s = Settings {}
+    for key in SETTING_KEYS {
+        let .Some(field) = file.get_view(key.name()) else { continue }
+        if key == .CustomThemes && field.is_array() {
+            for i in 0..field.len() {
+                let .Some(item) = field.at_view(i) else { continue }
+                match try ThemeSpec.from_value(item) {
+                    .Ok(theme) => s.custom_themes.push(theme),
+                    .Err(e) => problems.push("skipping an invalid entry of `custom_themes`: ${e.why}"),
+                }
+            }
+            continue
+        }
+        s.read_field(key, field) catch {
+            BadSetting { why } => problems.push("ignoring invalid `${key.name()}`: $why"),
+        }
+    }
+    s
+}
+
+/// Reads `settings.json`; a missing or unreadable file, or one that is not a
+/// JSON object, gives the defaults. What could not be read adds a line to
+/// `problems`, for the app's log.
+pub fn Settings.load(path: str, mut problems: Vec<str>) -> Settings needs { std.sys.Fs } {
+    let .Some(file) = load_object(path, mut problems) else { return Settings {} }
+    Settings.from_value(file, mut problems)
+}
+
+/// [[Settings.load]], then renames custom themes a newer built-in now shadows
+/// ([[Settings.rename_shadowed_themes]]), migrates a file from before
+/// 0.4.0-beta.4 ([[Settings.migrate_single_theme]]) and saves what changed, key
+/// by key (never `theme`).
+pub fn Settings.load_from(path: str, mut problems: Vec<str>) -> Settings needs { std.sys.Fs } {
+    let .Some(file) = load_object(path, mut problems) else { return Settings {} }
+    let settings = Settings.from_value(file, mut problems)
+    let builtins = builtin_themes()
+    let before = settings.look()
+    let keys: Vec<SettingKey> = []
+    if settings.rename_shadowed_themes(builtins) { keys.push(.CustomThemes) }
+    let has_look = false
+    for key in LOOK_KEYS {
+        if file.get_view(key.name()) is .Some(_) { has_look = true }
+    }
+    if file.get_view("theme") is .Some(_) && !has_look {
+        settings.migrate_single_theme(builtins)
+        for key in LOOK_KEYS { keys.push(key) }
+    } else {
+        let after = settings.look()
+        for slot in SLOTS {
+            if before.theme(slot) != after.theme(slot) { keys.push(slot.key()) }
+        }
+    }
+    for key in keys {
+        save_setting(path, settings, key) catch {
+            std.sys.IoError { kind, .. } =>
+                problems.push("cannot save `${key.name()}` to $path: ${kind.message()}"),
+            BadSetting { why } => problems.push("cannot save `${key.name()}` to $path: $why"),
+        }
+    }
+    settings
+}
+
+/// Renames every custom theme whose name a built-in now uses (themes added in
+/// a later version, e.g. "Nord") to a free name ("Nord copy"), so it stays
+/// selectable and editable; the theme names that meant it (both slots and the
+/// pre-0.4.0-beta.4 `theme`) follow its rename. True when anything was renamed.
+pub fn Settings.rename_shadowed_themes(mut s: Settings, builtins: [ThemeSpec]) -> bool {
+    // The settings as they were: a saved name meant the first custom theme so
+    // named, as the built-in did not exist when it was chosen.
+    let look = s.look()
+    let theme = s.theme.clone()
+    let renamed: Vec<str> = []
+    for i in 0..s.custom_themes.len() {
+        let old = s.custom_themes[i].name.clone()
+        if !is_builtin_theme(old, builtins) { continue }
+        let new = unique_theme_name(old, builtins, s.custom_themes)
+        s.custom_themes[i].name = new.clone()
+        if renamed.contains(old) { continue }
+        if theme == old { s.theme = new.clone() }
+        if look.light_theme == old { s.light_theme = new.clone() }
+        if look.dark_theme == old { s.dark_theme = new }
+        renamed.push(old)
+    }
+    renamed.len() > 0
+}
+
+/// A file from before 0.4.0-beta.4 names one theme (`theme`): pin `appearance`
+/// to that theme's darkness and put it in the matching slot, the default
+/// built-in in the other, so upgrading never changes what the note looks like.
+/// `theme` itself is left as it was.
+pub fn Settings.migrate_single_theme(mut s: Settings, builtins: [ThemeSpec]) requires builtins.len > 0 {
+    let spec = resolve_theme(s.theme, builtins, s.custom_themes)
+    if Palette.derive(spec).dark {
+        s.appearance = .Dark
+        s.light_theme = DEFAULT_LIGHT_THEME
+        s.dark_theme = spec.name
+    } else {
+        s.appearance = .Light
+        s.light_theme = spec.name
+        s.dark_theme = DEFAULT_THEME
+    }
+}
+
+/// The appearance choices (everything Settings shows but the themes).
+pub fn Settings.look(s: Settings) -> Look {
+    Look {
+        appearance: s.appearance,
+        light_theme: s.light_theme.clone(),
+        dark_theme: s.dark_theme.clone(),
+        accent: s.accent,
+    }
+}
+
+/// Takes `look`; returns the settings that changed.
+pub fn Settings.set_look(mut s: Settings, look: Look) -> Vec<SettingKey> {
+    let changed: Vec<SettingKey> = []
+    if s.appearance != look.appearance { changed.push(.Appearance) }
+    if s.light_theme != look.light_theme { changed.push(.LightTheme) }
+    if s.dark_theme != look.dark_theme { changed.push(.DarkTheme) }
+    if s.accent != look.accent { changed.push(.Accent) }
+    s.appearance = look.appearance
+    s.light_theme = look.light_theme.clone()
+    s.dark_theme = look.dark_theme.clone()
+    s.accent = look.accent
+    changed
+}
+
+/// The notes folder in use: the chosen one, else the default.
+pub fn Settings.notes_folder(s: Settings) -> str needs { std.sys.Env } {
+    if s.notes_dir is .Some(dir) { dir.clone() } else { notes_dir() }
+}
+
+/// Writes every setting atomically, creating parent dirs.
+pub fn Settings.save(s: Settings, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_json(path, s.to_value())?
+}
+
+/// Sets the field `key` of the settings file at `path` to its value in
+/// `settings`, keeping every other field (including ones edited by hand since
+/// launch) as it is on disk. A missing file is written from `settings`.
+///
+/// Fails [[BadSetting]], leaving the file untouched for the user to fix, when
+/// it does not parse as a JSON object, or when `key` holds a list that does not
+/// load whole: [[Settings.load]] skipped some of its entries, so writing the
+/// list back would delete them.
+pub fn save_setting(path: str, settings: Settings, key: SettingKey)
+    needs { std.sys.Fs } fails { std.sys.IoError, BadSetting } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return settings.save(path)?,
+        std.Malformed { .. } => fail BadSetting { why: "settings are not UTF-8 text" },
+        _ => ?,
+    }
+    let file = std.json.Value.parse(text) catch {
+        std.json.Bad { .. } => fail BadSetting { why: "settings are not valid JSON" },
+    }
+    let name = key.name()
+    if file.get_view(name) is .Some(on_disk) && on_disk.is_array() {
+        let probe = Settings {}
+        probe.read_field(key, on_disk) catch {
+            BadSetting { why } => fail BadSetting {
+                why: "`$name` has an entry Margin can’t read ($why); fix or remove it",
+            },
+        }
+    }
+    write_json(path, with_field(file, name, settings.field_value(key))?)?
+}
+
+/// `file` with `key` set to `value`: in place, or added at the end.
+priv fn with_field(file: std.json.Value, key: str, value: std.json.Value) -> std.json.Value
+    fails { BadSetting } {
+    let .Object { keys, values } = file else { fail BadSetting { why: "settings are not a JSON object" } }
+    let o = std.json.object()
+    let found = false
+    for i in 0..keys.len() {
+        if keys[i] != key {
+            o.push(keys[i], values[i])
+        } else if !found {
+            found = true
+            o.push(key, value)
+        }
+    }
+    if !found { o.push(key, value) }
+    o.finish()
+}
+
+/// Writes default settings to `path` when it does not exist yet; an existing
+/// file (even a corrupt one) is left untouched for the user to fix.
+pub fn ensure_settings_file(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { return }
+    Settings {}.save(path)?
+}
+
+/// What the window remembers between launches.
+@derive(Eq, Show)
+pub struct UiState {
+    pub last_note: Option<str> = .None
+    /// The window's frame; `[x, y, width, height]` in `state.json`.
+    pub frame: Option<Frame> = .None
+}
+
+pub fn UiState.to_value(state: UiState) -> std.json.Value {
+    let o = std.json.object()
+    o.push("last_note", if state.last_note is .Some(id) { .Str(id.clone()) } else { .Null })
+    o.push("frame", if state.frame is .Some(f) { json_numbers([f.x, f.y, f.w, f.h]) } else { .Null })
+    o.finish()
+}
+
+/// Reads `state.json`, as tolerant as [[Settings.load]].
+pub fn UiState.load(path: str, mut problems: Vec<str>) -> UiState needs { std.sys.Fs } {
+    let state = UiState {}
+    let .Some(file) = load_object(path, mut problems) else { return state }
+    if file.get_view("last_note") is .Some(v) && !v.is_null() {
+        match try json_str(v) {
+            .Ok(id) => { state.last_note = .Some(id) },
+            .Err(e) => problems.push("ignoring invalid `last_note`: ${e.why}"),
+        }
+    }
+    if file.get_view("frame") is .Some(v) && !v.is_null() {
+        match try json_f32s(v, 4) {
+            .Ok(f) => { state.frame = .Some(Frame { x: f[0], y: f[1], w: f[2], h: f[3] }) },
+            .Err(e) => problems.push("ignoring invalid `frame`: ${e.why}"),
+        }
+    }
+    state
+}
+
+pub fn UiState.save(state: UiState, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_json(path, state.to_value())?
+}

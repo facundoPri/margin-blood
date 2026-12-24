@@ -1,0 +1,68 @@
+//! Where a popup goes: a panel of its own floating over the note (⌘K actions,
+//! the ⌘P notes browser, the formatting pill's menus, Settings). It can leave
+//! the note's bounds, but never its screen's.
+
+namespace prefs
+
+/// An AppKit screen rect: origin at the bottom-left, y up.
+@derive(Copy, Eq, Show)
+pub struct Frame {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+pub fn Frame.top(frame: Frame) -> f32 { frame.y + frame.h }
+
+/// Where a popup sits relative to the note window.
+@derive(Copy, Eq, Show)
+pub enum Placement {
+    /// Centered on the note horizontally, its top [[POPOVER_TOP]] below the
+    /// note's top (just under the title bar); it may hang past the note's
+    /// bottom.
+    Below
+    /// A pill menu over its button, whose `x`, `y` is its top-left measured
+    /// from the note's bottom-right corner (y down, so both are negative),
+    /// where the pill is anchored: the menu follows the button on any resize.
+    /// Above the button, centered on it, flipped below it when there is no
+    /// room above.
+    Around { button: Frame }
+}
+
+/// Gap between a pill menu and its button.
+const BUTTON_GAP: f32 = 6.0
+
+/// The frame of a `width`×`height` popup with `placement` over the note at
+/// `parent`, kept [[POPOVER_MARGIN]] inside `visible` (the visible frame of the
+/// note's screen): shrunk to fit it, then moved onto it.
+pub fn place(parent: Frame, width: f32, height: f32, placement: Placement, visible: Frame) -> Frame {
+    let margin = POPOVER_MARGIN
+    let w = width.min(visible.w - 2.0 * margin).max(0.0)
+    let h = height.min(visible.h - 2.0 * margin).max(0.0)
+    let x = parent.x + (parent.w - w) / 2.0
+    let y = parent.top() - POPOVER_TOP - h
+    if placement is .Around { button } {
+        let top = parent.y - button.y
+        let above = top + BUTTON_GAP
+        x = parent.x + parent.w + button.x + (button.w - w) / 2.0
+        y = if above + h <= visible.top() - margin { above } else { top - button.h - BUTTON_GAP - h }
+    }
+    Frame {
+        x: x.min(visible.x + visible.w - margin - w).max(visible.x + margin),
+        y: y.min(visible.top() - margin - h).max(visible.y + margin),
+        w,
+        h,
+    }
+}
+
+/// `frame`, a placed popup, made `height` tall with its top kept (it grows and
+/// shrinks downwards), or `.None` when that would run past [[POPOVER_MARGIN]]
+/// above the bottom of `visible`: the popup is then placed from scratch
+/// ([[place]]), pushed up to stay whole. A stale `frame` from another screen
+/// gives `.None` too.
+pub fn resize_keeping_top(frame: Frame, height: f32, visible: Frame) -> Option<Frame> {
+    let top = frame.top()
+    let fits = top - height >= visible.y + POPOVER_MARGIN && top <= visible.top() && height > 0.0
+    if fits { .Some(Frame { y: top - height, h: height, ..frame }) } else { .None }
+}

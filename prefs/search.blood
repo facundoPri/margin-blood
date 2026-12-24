@@ -1,0 +1,146 @@
+//! Fuzzy ranking of command titles: the title half of the notes search, with
+//! the same scores.
+
+namespace prefs
+
+const SCORE_MATCH: i64 = 16
+const BONUS_CONSECUTIVE: i64 = 18
+const BONUS_WORD_START: i64 = 12
+const BONUS_FIRST_CHAR: i64 = 8
+/// Bonus per char of a term matched as one contiguous run.
+const BONUS_SUBSTRING: i64 = 10
+const PENALTY_GAP_START: i64 = 3
+const PENALTY_GAP: i64 = 1
+const PENALTY_LEADING_MAX: i64 = 15
+/// Title scores count 3/2 times a body score.
+const TITLE_WEIGHT_NUM: i64 = 3
+const TITLE_WEIGHT_DEN: i64 = 2
+const BONUS_TITLE_PREFIX: i64 = 100
+
+@derive(Copy)
+struct TitleHit {
+    index: u64
+    score: i64
+}
+
+/// The titles matching every word of `query`, best first; ties keep their
+/// order. A blank query matches them all.
+priv fn search_titles(query: str, titles: [str]) -> Vec<TitleHit> {
+    let terms: Vec<Vec<std.text.Char>> = []
+    for word in query.split_whitespace() { terms.push(folded_chars(word)) }
+    let whole = folded_chars(query.trim_view())
+    let hits: Vec<TitleHit> = []
+    for i in 0..titles.len {
+        if title_score(titles[i], terms, whole) is .Some(score) { hits.push(TitleHit { index: i, score }) }
+    }
+    hits.sort_by(|a, b| b.score.cmp(a.score))
+    hits
+}
+
+priv fn title_score(title: str, terms: [Vec<std.text.Char>], whole: [std.text.Char]) -> Option<i64> {
+    let chars = title_chars(title)
+    let folded = folded_chars(title)
+    let score: i64 = 0
+    for term in terms { score += term_score(chars, folded, term)? * TITLE_WEIGHT_NUM / TITLE_WEIGHT_DEN }
+    if terms.len > 0 && has_prefix(folded, whole) { score += BONUS_TITLE_PREFIX }
+    .Some(score)
+}
+
+priv fn title_chars(text: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in text.chars() { out.push(c) }
+    out
+}
+
+/// Case folding that keeps one char per char, so indices stay aligned.
+priv fn folded_chars(text: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in text.chars() { out.push(std.text.lower_char(c)) }
+    out
+}
+
+priv fn has_prefix(text: [std.text.Char], prefix: [std.text.Char]) -> bool {
+    if prefix.len > text.len { return false }
+    for i in 0..prefix.len {
+        if text[i] != prefix[i] { return false }
+    }
+    true
+}
+
+/// How well a term is matched up to one char of the title: the score, and
+/// where the match began.
+@derive(Copy)
+struct Partial {
+    score: i64
+    first: u64
+}
+
+/// The best alignment of `term` as a subsequence of the title, `.None` without
+/// one.
+priv fn term_score(title: [std.text.Char], folded: [std.text.Char], term: [std.text.Char]) -> Option<i64> {
+    let n = folded.len
+    let m = term.len
+    if m == 0 || m > n { return .None }
+    let prev: Vec<Option<Partial>> = []
+    for j in 0..n {
+        prev.push(if folded[j] == term[0] {
+            .Some(Partial { score: char_score(title, j) + lead_score(j), first: j })
+        } else {
+            .None
+        })
+    }
+    for i in 1..m {
+        let cur: Vec<Option<Partial>> = []
+        // The best alignment ending two or more chars back, its score plus one
+        // gap penalty per char before it.
+        let gap: Option<Partial> = .None
+        for j in 0..n {
+            if j >= 2 && prev[j - 2] is .Some(p) {
+                let score = p.score + (j - 2).to_i64() * PENALTY_GAP
+                if gap is .Some(best) && score <= best.score {} else { gap = .Some(Partial { score, first: p.first }) }
+            }
+            if j == 0 || folded[j] != term[i] {
+                cur.push(.None)
+                continue
+            }
+            let found: Option<Partial> = .None
+            if prev[j - 1] is .Some(p) {
+                found = .Some(Partial { score: p.score + BONUS_CONSECUTIVE, first: p.first })
+            }
+            if gap is .Some(g) {
+                let score = g.score - (j - 1).to_i64() * PENALTY_GAP - (PENALTY_GAP_START - PENALTY_GAP)
+                if found is .Some(run) && score <= run.score {} else { found = .Some(Partial { score, first: g.first }) }
+            }
+            if found is .Some(best) { found = .Some(Partial { score: best.score + char_score(title, j), first: best.first }) }
+            cur.push(found)
+        }
+        prev = cur
+    }
+    let best: Option<Partial> = .None
+    let last: u64 = 0
+    for j in 0..n {
+        let .Some(p) = prev[j] else { continue }
+        if best is .Some(b) && b.score >= p.score { continue }
+        best = .Some(p)
+        last = j
+    }
+    let found = best?
+    let contiguous = last - found.first + 1 == m
+    .Some(found.score + (if contiguous { BONUS_SUBSTRING * m.to_i64() } else { 0 }))
+}
+
+priv fn char_score(title: [std.text.Char], at: u64) -> i64 {
+    SCORE_MATCH + (if is_word_start(title, at) { BONUS_WORD_START } else { 0 })
+}
+
+priv fn lead_score(at: u64) -> i64 {
+    if at == 0 { BONUS_FIRST_CHAR } else { -std.num.min(at.to_i64(), PENALTY_LEADING_MAX) }
+}
+
+priv fn is_word_start(title: [std.text.Char], at: u64) -> bool {
+    if at == 0 { return true }
+    let before = title[at - 1]
+    let here = title[at]
+    if !std.text.is_alphanumeric(before) { return std.text.is_alphanumeric(here) }
+    std.text.upper_char(before) != before && std.text.lower_char(here) != here
+}

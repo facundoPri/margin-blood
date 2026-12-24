@@ -1,0 +1,87 @@
+namespace prefs
+
+const LIGHT: System = System { dark: false }
+const DARK: System = System { dark: true }
+
+priv fn look_of(appearance: Appearance, light: str, dark: str) -> Look {
+    Look { appearance, light_theme: light.clone(), dark_theme: dark.clone() }
+}
+
+priv fn shown_name(look: Look, system: System) -> str {
+    resolve_look(look, [], system, builtin_themes()).name
+}
+
+test "System follows macOS, and Light or Dark pin it" {
+    let system = look_of(.System, "Paper", "Nord")
+    assert shown_name(system, LIGHT) == "Paper"
+    assert shown_name(system, DARK) == "Nord"
+    for sys in [LIGHT, DARK] {
+        assert shown_name(look_of(.Light, "Paper", "Nord"), sys) == "Paper"
+        assert shown_name(look_of(.Dark, "Paper", "Nord"), sys) == "Nord"
+    }
+    // A slot naming a theme that is gone shows that slot's default.
+    let gone = look_of(.System, "Gone", "Gone")
+    assert shown_name(gone, LIGHT) == "Daylight"
+    assert shown_name(gone, DARK) == "Margin"
+}
+
+test "a fresh install follows the system with a light and a dark theme" {
+    let builtins = builtin_themes()
+    let fresh = Settings {}.look()
+    assert fresh.appearance == .System
+    let light = resolve_look(fresh, [], LIGHT, builtins)
+    let dark = resolve_look(fresh, [], DARK, builtins)
+    assert !Palette.derive(light).dark
+    assert Palette.derive(dark).dark
+    assert dark == ThemeSpec {}
+}
+
+test "every built-in in a pre-0.5 file shows the same under both systems" {
+    let builtins = builtin_themes()
+    let mine = ThemeSpec { name: "Mine", lightness: 92.0 }
+    let names: Vec<str> = ["Mine"]
+    for theme in builtins { names.push(theme.name.clone()) }
+    for name in names {
+        let settings = Settings { theme: name.clone(), custom_themes: [mine.clone()] }
+        settings.migrate_single_theme(builtins)
+        let expected = resolve_theme(name, builtins, settings.custom_themes)
+        for system in [LIGHT, DARK] {
+            let shown = resolve_look(settings.look(), settings.custom_themes, system, builtins)
+            assert_that(shown == expected, name)
+        }
+        assert settings.theme == name
+        assert_that(settings.appearance != .System, "$name is pinned")
+    }
+}
+
+test "the macOS accent is painted but never saved into the theme" {
+    let builtins = builtin_themes()
+    let blue = Hsl.new(211.0, 100.0, 50.0)
+    let custom: Vec<ThemeSpec> = [ThemeSpec { name: "Mine" }]
+    let look = look_of(.Dark, "Daylight", "Mine")
+    let system = System { accent: .Some(blue), ..DARK }
+    // The theme's accent by default.
+    assert resolve_look(look, custom, system, builtins).color_of(.Accent) == ThemeSpec {}.color_of(.Accent)
+    look.accent = .System
+    assert resolve_look(look, custom, system, builtins).color_of(.Accent) == .Some(blue)
+    assert custom[0] == ThemeSpec { name: "Mine" }
+    // Unknown accent (no AppKit): the theme's.
+    assert resolve_look(look, custom, DARK, builtins).color_of(.Accent) == custom[0].color_of(.Accent)
+    // Held to the accent minimum on the surface (≥3:1 asked, 4.5 kept), even
+    // for a dark accent on a dark theme.
+    let navy = System { accent: .Some(Hsl.new(230.0, 80.0, 15.0)), ..DARK }
+    let p = Palette.derive(resolve_look(look, custom, navy, builtins))
+    assert contrast_on(p.accent, p.surface_estimate) >= 3.0
+}
+
+test "Reduce Transparency makes every surface opaque" {
+    let look = Settings {}.look()
+    for system in [LIGHT, DARK] {
+        let spec = resolve_look(look, [], System { reduce_transparency: true, ..system }, builtin_themes())
+        assert spec.mode == .Solid
+        let p = Palette.derive(spec)
+        assert p.popover_bg.a == 1.0
+        assert p.sheet_bg.a == 1.0
+        assert p.window_tint.a == 1.0
+    }
+}

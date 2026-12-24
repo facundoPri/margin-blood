@@ -1,0 +1,124 @@
+/// Image assets stored beside a note: `<dir>/<id>.assets/<name>.<ext>`.
+///
+/// The note references them with a relative markdown path, `![](<id>.assets/<name>.<ext>)`, so
+/// the `.md` file stays portable.
+namespace notes
+
+/// Extensions accepted by `import_image` (lowercase, no dot): the formats the editor can draw.
+pub const IMAGE_EXTENSIONS: [str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "tiff", "bmp"]
+
+/// One note's image folder: what the editor needs to save, import and resolve images without
+/// holding the [[Store]].
+@derive(Eq, Show)
+pub struct NoteAssets {
+    pub notes_dir: str
+    pub id: NoteId
+}
+
+/// `<notes dir>/<id>.assets`; not created until an image is saved.
+pub fn NoteAssets.dir(a: NoteAssets) -> str { std.path.join(a.notes_dir, "${a.id.value}$ASSETS_SUFFIX") }
+
+/// Writes image bytes atomically under the assets dir with a unique timestamped name. Returns the
+/// relative markdown path.
+pub fn NoteAssets.save_image(a: NoteAssets, bytes: [u8], ext: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let kind = std.text.ascii_lower_str(ext)
+    let known = false
+    for name in IMAGE_EXTENSIONS { if name == kind { known = true } }
+    if !known { fail std.sys.IoError { kind: .Invalid, path: "image type $kind" } }
+    if !valid_id(a.id) { fail std.sys.IoError { kind: .Invalid, path: a.id.value.clone() } }
+    let dir = a.dir()
+    std.sys.Fs.make_dir_all(dir)?
+    let stem = "image-${local_timestamp(std.sys.Clock.wall())}"
+    let n: u64 = 1
+    let name = "$stem.$kind"
+    while exists(std.path.join(dir, name)) {
+        n += 1
+        name = "${suffixed(stem, n)}.$kind"
+    }
+    atomic_write(dir, std.path.join(dir, name), bytes)?
+    "${a.id.value}$ASSETS_SUFFIX/$name"
+}
+
+/// Copies an image file picked or dropped by the user into the assets dir, under a generated name
+/// (never the source's). Returns the relative markdown path.
+pub fn NoteAssets.import_image(a: NoteAssets, source: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(source)?
+    a.save_image(bytes, std.path.extension(source) ?? "")?
+}
+
+/// The file a relative markdown image path refers to; see [[resolve_asset]].
+pub fn NoteAssets.resolve(a: NoteAssets, relative: str) -> Option<str> needs { std.sys.Fs } { resolve_asset(a.notes_dir, relative) }
+
+/// Whether `relative` is made of plain names only: no root, `..` or leading `.`.
+priv fn is_plain_relative(relative: str) -> bool {
+    if relative.is_empty() || relative.starts_with("/") || relative.contains("://") { return false }
+    for i in 0..relative.len() {
+        let b = relative.byte(i)
+        if b == '\\' || b == 0 { return false }
+    }
+    if relative == "." || relative.starts_with("./") { return false }
+    for part in relative.split("/") { if part == ".." { return false } }
+    true
+}
+
+/// Resolves a relative markdown image path against `notes_dir` to an existing file. `.None` for
+/// absolute paths, URLs, `..` escapes, missing files, and symlinks that lead outside the notes
+/// dir. The result has its symlinks resolved.
+pub fn resolve_asset(notes_dir: str, relative: str) -> Option<str> needs { std.sys.Fs } {
+    if !is_plain_relative(relative) { return .None }
+    let found: Option<str> = try {
+        let root = std.sys.Fs.resolve(notes_dir)?
+        let path = std.sys.Fs.resolve(std.path.join(root, relative))?
+        // `Fs.resolve` accepts a missing last component.
+        let _ = std.sys.Fs.stat(path)?
+        if is_within(path, root) { Option<str>.Some(path) } else { Option<str>.None }
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    found
+}
+
+/// Whether the resolved `path` is `root` or inside it.
+priv fn is_within(path: str, root: str) -> bool {
+    path == root || path.starts_with(if root.ends_with("/") { root.clone() } else { "$root/" })
+}
+
+/// The image folder of note `id`.
+pub fn Store.note_assets(s: Store, id: NoteId) -> NoteAssets { NoteAssets { notes_dir: s.dir.clone(), id: id.clone() } }
+
+/// `<dir>/<id>.assets`; not created until an image is saved.
+pub fn Store.assets_dir(s: Store, id: NoteId) -> str { std.path.join(s.dir, "${id.value}$ASSETS_SUFFIX") }
+
+/// Writes image bytes (e.g. pasted from the clipboard) atomically under the note's assets dir with
+/// a unique timestamped name. Returns the relative markdown path to put in `![](…)`.
+pub fn Store.save_image(s: Store, id: NoteId, bytes: [u8], ext: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    s.note_assets(id).save_image(bytes, ext)?
+}
+
+/// Copies an image file picked by the user into the note's assets dir. Returns the relative
+/// markdown path.
+pub fn Store.import_image(s: Store, id: NoteId, source: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    s.note_assets(id).import_image(source)?
+}
+
+/// Resolves a relative markdown image path against the notes dir; see [[resolve_asset]].
+pub fn Store.resolve_asset(s: Store, relative: str) -> Option<str> needs { std.sys.Fs } { resolve_asset(s.dir, relative) }
+
+/// Copies `from`'s assets dir to `to`'s and rewrites nothing (callers rewrite `from.assets/` to
+/// `to.assets/` in the text). A missing dir is fine.
+pub fn Store.copy_assets(s: Store, from: NoteId, to: NoteId) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let source = s.assets_dir(from)
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(source)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return
+        e => fail e
+    }
+    let target = s.assets_dir(to)
+    std.sys.Fs.make_dir_all(target)?
+    for entry in entries {
+        if !(entry.kind is .File) { continue }
+        let bytes = std.sys.Fs.read(std.path.join(source, entry.name))?
+        atomic_write(target, std.path.join(target, entry.name), bytes)?
+    }
+}

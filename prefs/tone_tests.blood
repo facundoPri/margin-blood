@@ -1,0 +1,242 @@
+namespace prefs
+
+priv fn contrast_on(color: Rgba, under: Rgba) -> f32 { contrast(color.to_hsla(), under.to_hsla()) }
+
+priv fn hue_of(color: Rgba) -> f32 { color.to_hsla().h * 360.0 }
+
+priv fn assert_near(name: str, actual: Rgba, expected: u32) needs { std.test.Asserts } {
+    let e = Rgba.from_hex(expected)
+    assert_that((actual.r - e.r).abs() * 255.0 <= 2.0, "$name: red of $actual")
+    assert_that((actual.g - e.g).abs() * 255.0 <= 2.0, "$name: green of $actual")
+    assert_that((actual.b - e.b).abs() * 255.0 <= 2.0, "$name: blue of $actual")
+    assert_that((actual.a - e.a).abs() * 255.0 <= 2.0, "$name: alpha of $actual")
+}
+
+test "default theme keeps the v0.2 ink over a clearer veil" {
+    let p = Palette.derive(ThemeSpec {})
+    assert p.dark
+    assert_near("text", p.text, 0xe8e8e8ff)
+    assert_near("text_dim", p.text_dim, 0x8a8a8aff)
+    assert_near("text_disabled", p.text_disabled, 0x5e5f62ff)
+    assert_near("marker", p.marker, 0x5c5c5cff)
+    assert_near("accent", p.accent, 0x5fd4aeff)
+    assert_near("checkbox_stroke", p.checkbox_stroke, 0x5fd4ae8c)
+    assert_near("check_mark", p.check_mark, 0x0d261eff)
+    assert_near("bullet", p.bullet, 0x5fd4ae80)
+    assert_near("accent_wash", p.accent_wash, 0x5fd4ae1f)
+    assert_near("selection", p.selection, 0x5fd4ae3d)
+    assert_near("result", p.result, 0x7fd1b9ff)
+    assert_near("code_bg", p.code_bg, 0x282829ff)
+    assert_near("border", p.border, 0x2c2c2dff)
+    assert_near("hairline", p.hairline, 0xffffff10)
+    assert_near("hover", p.hover, 0xffffff12)
+    assert_near("pressed", p.pressed, 0xffffff1f)
+    assert_near("surface", p.surface, 0x212122ff)
+    assert_near("window_tint", p.window_tint, 0x1c1c1e80)
+    assert_near("format_icon", p.format_icon, 0x9a9a9aff)
+    assert_near("title_rest", p.title_rest, 0xffffff47)
+    assert_near("title_hover", p.title_hover, 0xffffff8c)
+    assert_near("title_icon", p.title_icon, 0xc4c4c6ff)
+    assert_near("popover_bg", p.popover_bg, 0x29292acc)
+    assert_near("popover_border", p.popover_border, 0xffffff1a)
+    assert_near("popover_placeholder", p.popover_placeholder, 0x77787bff)
+    assert_near("popover_shadow", p.popover_shadow, 0x00000066)
+}
+
+test "every built-in theme meets the contrast minimums" {
+    for spec in builtin_themes() {
+        let p = Palette.derive(spec)
+        let s = p.surface_estimate
+        let name = spec.name
+        assert_that(contrast_on(p.text, s) >= MIN_TEXT, "$name text")
+        assert_that(contrast_on(p.text_dim, s) >= MIN_DIM, "$name text_dim")
+        assert_that(contrast_on(p.result, s) >= MIN_RESULT, "$name result")
+        assert_that(contrast_on(p.accent, s) >= MIN_ACCENT, "$name accent")
+        assert_that(contrast_on(p.marker, s) >= MIN_QUIET, "$name marker")
+        assert_that(contrast_on(p.text_disabled, s) >= MIN_QUIET, "$name disabled")
+        assert_that(contrast_on(p.format_icon, s) >= MIN_ICON, "$name format icon")
+        assert_that(contrast_on(p.title_icon, s) >= MIN_ICON, "$name title icon")
+        // Popovers keep their text legible over the surface, selected too;
+        // opaque without glass.
+        let popover = over(p.popover_bg.to_hsla(), s)
+        assert_that((p.popover_bg.a == 1.0) == !spec.glass(), "$name popover alpha")
+        assert_that(contrast_on(p.text, popover) >= MIN_TEXT, "$name popover text")
+        assert_that(contrast_on(p.text_dim, popover) >= 4.0, "$name popover dim")
+        assert_that(contrast_on(p.pill_meta, popover) >= MIN_DIM, "$name pill meta")
+        // The Settings panel: denser than a popover, opaque in Solid.
+        let sheet = over(p.sheet_bg.to_hsla(), s)
+        assert_that((p.sheet_bg.a == 1.0) == !spec.glass(), "$name sheet alpha")
+        assert_that(p.sheet_bg.a >= p.popover_bg.a, "$name sheet density")
+        assert_that(contrast_on(p.text, sheet) >= MIN_TEXT, "$name sheet text")
+        assert_that(contrast_on(p.text_dim, sheet) >= 4.0, "$name sheet dim")
+        assert_that(contrast_on(p.popover_placeholder, popover) >= MIN_ICON, "$name placeholder")
+        let selected = over(p.accent_wash.to_hsla(), popover)
+        assert_that(contrast_on(p.text, selected) >= MIN_TEXT, "$name selected row")
+        assert_that(contrast_on(p.text, p.surface) >= MIN_TEXT, "$name menu text")
+        // Tasks and code.
+        assert_that(contrast_on(p.checkbox, s) >= MIN_ICON, "$name checkbox")
+        let code = over(p.code_bg.to_hsla(), s)
+        assert_that(contrast_on(p.code_text, code) >= MIN_TEXT, "$name code text")
+        // The check mark on a checked box.
+        let fill = over(p.checkbox.to_hsla().opacity(CHECKED_OPACITY), s)
+        assert_that(contrast_on(p.check_mark, fill) >= 3.0, "$name check mark")
+        // The selection stays visible over the text's surface.
+        let selection = over(p.selection.to_hsla(), s)
+        assert_that(contrast_on(p.text, selection) >= 4.5, "$name selected text")
+    }
+}
+
+test "overrides are used but held to the minimums" {
+    let spec = ThemeSpec {
+        text: parse_hex("#cdd6f4"),
+        code_bg: parse_hex("#313244"),
+        task: parse_hex("#a6e3a1"),
+        text_dim: parse_hex("#2a2a2a"),
+    }
+    let p = Palette.derive(spec)
+    assert_near("text", p.text, 0xcdd6f4ff)
+    assert_near("code_bg", p.code_bg, 0x313244ff)
+    assert p.inline_code_bg == p.code_bg
+    assert_near("checkbox", p.checkbox, 0xa6e3a1ff)
+    assert p.checkbox_stroke.with_alpha(1.0) == p.checkbox
+    assert_near("accent", p.accent, 0x5fd4aeff)
+    // Too dark on dark: pushed lighter until it reads.
+    assert contrast_on(p.text_dim, p.surface_estimate) >= MIN_DIM
+    assert contrast_on(p.code_text, p.code_bg) >= MIN_TEXT
+    // The editor starts a slider from the derived color when unset.
+    assert format_hex(shown_color(ThemeSpec {}, .Text)) == "#e8e8e8"
+}
+
+test "a custom accent recolors every accent role" {
+    let p = Palette.derive(ThemeSpec { accent_hue: 30.0, accent_saturation: 90.0, accent_lightness: 60.0 })
+    assert (hue_of(p.accent) - 30.0).abs() < 1.0
+    for role in [p.checkbox_stroke, p.bullet, p.accent_wash, p.selection] {
+        assert role.with_alpha(1.0) == p.accent
+    }
+    assert_that((hue_of(p.check_mark) - 30.0).abs() < 1.0, "check mark ink")
+}
+
+test "colors too close to the surface are pushed away" {
+    let p = Palette.derive(ThemeSpec { accent_lightness: 12.0, result_lightness: 15.0 })
+    assert contrast_on(p.accent, p.surface_estimate) >= MIN_ACCENT
+    assert contrast_on(p.result, p.surface_estimate) >= MIN_RESULT
+    assert_that(p.accent.to_hsla().l > 0.12, "lighter on a dark surface")
+}
+
+test "a light material flips to dark text" {
+    let p = Palette.derive(ThemeSpec { lightness: 94.0, opacity: 90.0 })
+    assert !p.dark
+    assert contrast_on(p.text, p.surface_estimate) >= MIN_TEXT
+    assert p.text.to_hsla().l < 0.5
+}
+
+test "solid text reaches MIN_TEXT or the most any ink can" {
+    for material in [Hsl.new(0.0, 0.0, 0.0), Hsl.new(60.0, 100.0, 0.0), Hsl.new(220.0, 40.0, 0.0), Hsl.new(300.0, 70.0, 0.0)] {
+        for lightness in 0u32..=100 {
+            let l = lightness.to_f32()
+            let p = Palette.derive(ThemeSpec { mode: .Solid, hue: material.h, saturation: material.s, lightness: l })
+            let s = p.surface_estimate.to_hsla()
+            let best = contrast(WHITE, s).max(contrast(BLACK, s))
+            let text = contrast(p.text.to_hsla(), s)
+            assert_that(text >= MIN_TEXT.min(best) - 0.01, "$material at $l: text $text, reachable $best")
+        }
+    }
+}
+
+test "solid paints the material and glass lets it through" {
+    assert Palette.derive(ThemeSpec { mode: .Solid }).window_tint.a == 1.0
+    assert Palette.derive(ThemeSpec {}).window_tint.a < 1.0
+}
+
+/// Every color of a palette as `rrggbbaa`, in field order.
+priv fn palette_hex(p: Palette) -> str {
+    let out: str = ""
+    for c in [
+        p.surface_estimate, p.text, p.text_dim, p.pill_meta, p.text_disabled, p.marker,
+        p.accent, p.checkbox, p.checkbox_stroke, p.check_mark, p.bullet, p.accent_wash,
+        p.selection, p.result, p.code_bg, p.code_text, p.inline_code_bg, p.code_border,
+        p.border, p.hairline, p.hover, p.pressed, p.surface, p.window_tint,
+        p.format_icon, p.title_rest, p.title_hover, p.title_icon, p.popover_bg, p.sheet_bg,
+        p.popover_border, p.popover_placeholder, p.popover_shadow,
+    ] {
+        if out != "" { out.push_ascii(' ') }
+        for v in [c.r, c.g, c.b, c.a] { out.push_hex_u64((v * 255.0).to_f64().round().to_u64(), 2) }
+    }
+    out
+}
+
+priv fn assert_palette(spec: ThemeSpec, dark: bool, expected: str) needs { std.test.Asserts } {
+    let p = Palette.derive(spec)
+    let name = spec.name
+    assert_that(p.dark == dark, "$name side")
+    assert_that(palette_hex(p) == expected, name)
+}
+
+// Recorded from the Rust edition's `Palette::derive`: the port must agree to
+// the byte on every role.
+test "built-in palettes match the Rust edition" {
+    assert_palette(find_theme("Margin", []), true, "1f1f22ff e8e8e8ff 88888cff 8e8e91ff 5f5f61ff 5b5b5dff 5fd4aeff 5fd4aeff 5fd4ae8c 0d261eff 5fd4ae80 5fd4ae1f 5fd4ae3d 7fd1b9ff 282829ff e8e8e8ff ffffff1f ffffff10 2c2c2dff ffffff10 ffffff12 ffffff1f 212122ff 1c1c1e80 99999bff ffffff47 ffffff8c c4c4c6ff 29292acc 29292ae6 ffffff1a 78787bff 00000066")
+    assert_palette(find_theme("Daylight", []), false, "e9eaecff 1d1e20ff 656971ff 656971ff 999ca4ff 999ca4ff 0f7655ff 0f7655ff 0f76558c 0d261eff 0f765580 0f76551f 0f76553d 1a705eff dedfe1ff 1d1e20ff 17191c1a 17191c17 c7c9cdff 17191c17 17191c0f 17191c1a fbfbfbff f6f7f89e 60646cff 17191c66 17191ca8 484b51ff f8f9f9cc f8f9f9e6 17191c1f 787d87ff 0000002e")
+    assert_palette(find_theme("Graphite", []), true, "27292cff e7e8e9ff 929397ff 97989cff 5e5f62ff 5f6063ff b3bbc6ff b3bbc6ff b3bbc68c 16191dff b3bbc680 b3bbc61f b3bbc63d edbe6eff 313233ff e7e8e9ff ffffff1f ffffff10 353637ff ffffff10 ffffff12 ffffff1f 2a2b2cff 292a2ecc 98999cff ffffff47 ffffff8c c4c5c7ff 323334cc 323334e6 ffffff1a 7b7d82ff 00000066")
+    assert_palette(find_theme("Midnight", []), true, "13192cff e4e6ecff 7a84a5ff 8089a9ff 4d5672ff 4a536eff 5ca8ffff 5ca8ffff 5ca8ff8c 0d1926ff 5ca8ff80 5ca8ff1f 5ca8ff3d 73d8e8ff 20242fff e4e6ecff ffffff1f ffffff10 232734ff ffffff10 ffffff12 ffffff1f 1a1d27ff 10172dcc 8790adff ffffff47 ffffff8c babfd0ff 212430cc 212430e6 ffffff1a 626d91ff 00000066")
+    assert_palette(find_theme("Paper", []), false, "f6f2eaff 23201aff 766b56ff 766b56ff ada38fff ada38fff b44922ff b44922ff b449228c 26140dff b4492280 b449221f b449223d 265a87ff e8e6e0ff 23201aff 1d1b161a 1d1b1617 d6d1c7ff 1d1b1617 1d1b160f 1d1b161a fcfbfbff f6f2eaff 766b56ff 1d1b1666 1d1b16a8 585041ff faf9f8ff faf9f8ff 1d1b161f 93866cff 0000002e")
+    assert_palette(find_theme("Clear", []), true, "161619ff e7e7e9ff 87878dff 87878dff 5e5e62ff 5a5a5eff 54e2f2ff 54e2f2ff 54e2f28c 0d2326ff 54e2f280 54e2f21f 54e2f23d 8ae5d3ff 1f1f20ff e7e7e9ff ffffff1f ffffff10 232324ff ffffff10 ffffff12 ffffff1f 181819ff 1313166b 98989cff ffffff47 ffffff8c c4c4c7ff 202021cc 202021e6 ffffff1a 76767cff 00000066")
+    assert_palette(find_theme("Catppuccin Mocha", []), true, "1e1e2eff cdd6f4ff a6adc8ff a6adc8ff 585868ff 545464ff cba6f7ff a6e3a1ff a6e3a18c 0f260dff cba6f780 cba6f71f cba6f73d 94e2d5ff 313244ff cdd6f4ff 313244ff 3e3f56ff 2e2e36ff ffffff10 ffffff12 ffffff1f 24242aff 1e1e2ef0 9292a3ff ffffff47 ffffff8c c0c0caff 2b2b33cc 2b2b33e6 ffffff1a 747489ff 00000066")
+    assert_palette(find_theme("Catppuccin Macchiato", []), true, "242739ff d3daf7ff a5adcbff a5adcbff 5c5e6eff 5d5f70ff c6a0f6ff a6da95ff a6da958c 13260dff c6a0f680 c6a0f61f c6a0f63d 8bd5caff 363a4fff d3daf7ff 363a4fff 424761ff 353740ff ffffff10 ffffff12 ffffff1f 2b2c34ff 24273af0 9193a3ff ffffff47 ffffff8c c0c1cbff 32343dcc 32343de6 ffffff1a 787b8fff 00000066")
+    assert_palette(find_theme("Catppuccin Frappé", []), true, "2f3344ff e9edfbff a5adceff a5adceff 676a77ff 636673ff ca9ee6ff a6d189ff a6d1898c 17250eff ca9ee680 ca9ee61f ca9ee63d 81c8beff 414559ff e9edfbff 414559ff 4e536bff 41434bff ffffff10 ffffff12 ffffff1f 36383fff 303446f0 9295a2ff ffffff47 ffffff8c c1c2c9ff 3e4048cc 3e4048e6 ffffff1a 858896ff 00000066")
+    assert_palette(find_theme("Catppuccin Latte", []), false, "edeff3ff 43465dff 676a7fff 676a7fff 959ba7ff 9ba0acff 8839efff 3d9829ff 3d98298c 11260dff 8839ef80 8839ef1f 8839ef3d 13797eff ccd0daff 37394bff ccd0daff bac0cdff cbced4ff 17191c17 17191c0f 17191c1a fbfbfcff eff1f5f0 5d636fff 17191c66 17191ca8 454a54ff f8f8f9cc f8f8f9e6 17191c1f 747c8bff 0000002e")
+    assert_palette(find_theme("Tokyo Night", []), true, "1a1b26ff c0caf5ff a9b1d6ff a9b1d6ff 595a67ff 555663ff 7aa2f7ff 73dacaff 73daca8c 0d2622ff 7aa2f780 7aa2f71f 7aa2f73d 9ece6aff 292e42ff c0caf5ff 292e42ff 353b55ff 292a30ff ffffff10 ffffff12 ffffff1f 1f1f24ff 1a1b26f0 9294a2ff ffffff47 ffffff8c c1c1c9ff 26272dcc 26272de6 ffffff1a 707282ff 00000066")
+    assert_palette(find_theme("Nord", []), true, "2d333eff eceff4ff d8dee9ff d8dee9ff 636871ff 646972ff 88c0d0ff 88c0d0ff 88c0d08c 0e2025ff 88c0d080 88c0d01f 88c0d03d a3be8cff 3b4252ff eceff4ff 3b4252ff 485064ff 3e4146ff ffffff10 ffffff12 ffffff1f 33363bff 2e3440f0 9398a1ff ffffff47 ffffff8c c1c4c9ff 3b3e43cc 3b3e43e6 ffffff1a 818690ff 00000066")
+    assert_palette(find_theme("Dracula", []), true, "282a35ff f8f8f2ff 8995baff 8f9bbeff 5f616bff 60626cff bd93f9ff ff79c6ff ff79c68c 260d1bff bd93f980 bd93f91f bd93f93d 50fa7bff 44475aff f8f8f2ff 44475aff 51556bff 37383eff ffffff10 ffffff12 ffffff1f 2d2d32ff 282a36f0 9496a0ff ffffff47 ffffff8c c2c3c9ff 34353bcc 34353be6 ffffff1a 7c7e8bff 00000066")
+    assert_palette(find_theme("Gruvbox Dark", []), true, "282828ff ebdbb2ff a89984ff a89984ff 606060ff 5c5c5cff fe8019ff b8bb26ff b8bb268c 25260dff fe801980 fe80191f fe80193d 8ec07cff 3c3836ff ebdbb2ff 3c3836ff 4c4744ff 343434ff ffffff10 ffffff12 ffffff1f 292929ff 282828f0 9a9a9aff ffffff47 ffffff8c c5c5c5ff 313131cc 313131e6 ffffff1a 797979ff 00000066")
+    assert_palette(find_theme("Rosé Pine", []), true, "1a1824ff e0def4ff 908caaff 908caaff 5a5768ff 565464ff c4a7e7ff ebbcbaff ebbcba8c 260e0dff c4a7e780 c4a7e71f c4a7e73d 9ccfd8ff 26233aff e0def4ff 26233aff 332f4dff 28262eff ffffff10 ffffff12 ffffff1f 1d1c22ff 191724f0 9491a3ff ffffff47 ffffff8c c2c0caff 25242acc 25242ae6 ffffff1a 726f84ff 00000066")
+}
+
+priv fn sweep(name: str, mode: MaterialMode, lightness: f32, opacity: f32, hue: f32) -> ThemeSpec {
+    ThemeSpec { name: name.clone(), mode, hue, saturation: 80.0, lightness, opacity, tint: 35.0, accent_lightness: 50.0 }
+}
+
+test "saturated materials of every mode match the Rust edition" {
+    assert_palette(sweep("Solid 0 20", .Solid, 0.0, 20.0, 0.0), true, "000000ff ede3e3ff a17373ff a17373ff 734d4dff 6e4a4aff 36c999ff 36c999ff 36c9998c ffffffff 36c99980 36c9991f 36c9993d 7fd1b9ff 0a0707ff ede3e3ff ffffff1f ffffff10 0f0a0aff ffffff10 ffffff12 ffffff1f 010101ff 000000ff ae8686ff ffffff47 ffffff8c d1babaff 0b0707ff 0b0707ff ffffff1a 926161ff 00000066")
+    assert_palette(sweep("Solid 0 70", .Solid, 0.0, 70.0, 33.0), true, "000000ff ede9e3ff a18c73ff a18c73ff 73624dff 6e5e4aff 36c999ff 36c999ff 36c9998c ffffffff 36c99980 36c9991f 36c9993d 7fd1b9ff 0a0807ff ede9e3ff ffffff1f ffffff10 0f0c0aff ffffff10 ffffff12 ffffff1f 010101ff 000000ff ae9c86ff ffffff47 ffffff8c d1c6baff 0b0907ff 0b0907ff ffffff1a 927c61ff 00000066")
+    assert_palette(sweep("Solid 25 20", .Solid, 25.0, 20.0, 66.0), true, "69730dff ffffffff f2f3edff f2f3edff a8ad83ff aaae85ff dff6efff dff6efff dff6ef8c 0d261eff dff6ef80 dff6ef1f dff6ef3d e1f4eeff 53563aff ffffffff ffffff1f ffffff10 585b3dff ffffff10 ffffff12 ffffff1f 4b4e34ff 69730dff c8cbb1ff ffffff47 ffffff8c ced1baff 55583aff 55583aff ffffff1a a4a97dff 00000066")
+    assert_palette(sweep("Solid 25 70", .Solid, 25.0, 70.0, 99.0), true, "30730dff ffffffff dfe7dbff dfe7dbff 8ca97dff 8eaa7fff bfeedeff bfeedeff bfeede8c 0d261eff bfeede80 bfeede1f bfeede3d caece2ff 44563aff ffffffff ffffff1f ffffff10 475b3dff ffffff10 ffffff12 ffffff1f 3d4e34ff 30730dff afc3a4ff ffffff47 ffffff8c c2d1baff 45583aff 45583aff ffffff1a 92ad83ff 00000066")
+    assert_palette(sweep("Solid 45 20", .Solid, 45.0, 20.0, 132.0), false, "17cf3cff 18251bff 314936ff 314936ff 527a5aff 527a5aff 134837ff 134837ff 1348378c 0d261eff 13483780 1348371f 1348373d 1b4b3dff 537c5bff 18251bff 141f161a 141f1617 416248ff 141f1617 141f160f 141f161a fafcfbff 17cf3cff 416248ff 141f1666 141f16a8 3d5c43ff f7faf8ff f7faf8ff 141f161f 669970ff 0000002e")
+    assert_palette(sweep("Solid 45 70", .Solid, 45.0, 70.0, 165.0), false, "17cfa1ff 182522ff 314943ff 314943ff 527a70ff 527a70ff 16503dff 16503dff 16503d8c 0d261eff 16503d80 16503d1f 16503d3d 1b4b3dff 537c72ff 182522ff 141f1c1a 141f1c17 41625aff 141f1c17 141f1c0f 141f1c1a fafcfcff 17cfa1ff 45685fff 141f1c66 141f1ca8 3d5c54ff f7faf9ff f7faf9ff 141f1c1f 66998cff 0000002e")
+    assert_palette(sweep("Solid 50 20", .Solid, 50.0, 20.0, 198.0), false, "19a8e6ff 0c1112ff 29373dff 29373dff 49636eff 49636eff 0f382bff 0f382bff 0f382b8c ffffffff 0f382b80 0f382b1f 0f382b3d 153c30ff 5d7d8bff 0c1112ff 141c1f1a 141c1f17 4b6671ff 141c1f17 141c1f0f 141c1f1a fafbfcff 19a8e6ff 3d535cff 141c1f66 141c1fa8 3d535cff f7f9faff f7f9faff 141c1f1f 668a99ff 0000002e")
+    assert_palette(sweep("Solid 50 70", .Solid, 50.0, 70.0, 231.0), true, "1938e6ff f6f6f9ff c8cbdaff ffffffff 838aadff 858baeff 76dabaff 76dabaff 76daba8c 0d261eff 76daba80 76daba1f 76daba3d 8ed6c1ff 7077a0ff f6f6f9ff ffffff1f ffffff10 757ca3ff ffffff10 ffffff12 ffffff1f 676f9aff 1938e6ff 9ea3bfff ffffff47 ffffff8c babdd1ff 7178a0ff 7178a0ff ffffff1a d9dbe6ff 00000066")
+    assert_palette(sweep("Solid 55 20", .Solid, 55.0, 20.0, 264.0), true, "7a30e8ff ffffffff e5e1ebff ffffffff a496b9ff a597baff afe9d6ff afe9d6ff afe9d68c 0d261eff afe9d680 afe9d61f afe9d63d bbe7daff 907faaff ffffffff ffffff1f ffffff10 9484adff ffffff10 ffffff12 ffffff1f 8977a4ff 7a30e8ff c0b7cfff ffffff47 ffffff8c c3bad1ff 9180abff 9180abff ffffff1a eeebf2ff 00000066")
+    assert_palette(sweep("Solid 55 70", .Solid, 55.0, 70.0, 297.0), false, "df30e8ff 000000ff 241825ff 241825ff 604162ff 604162ff 092019ff 092019ff 0920198c ffffffff 09201980 0920191f 0920193d 0b1e18ff 97689aff 000000ff 1e141f1a 1e141f17 7e5681ff 1e141f17 1e141f0f 1e141f1a fcfafcff df30e8ff 483149ff 1e141f66 1e141fa8 483149ff faf7faff faf7faff 1e141f1f 966699ff 0000002e")
+    assert_palette(sweep("Solid 75 20", .Solid, 75.0, 20.0, 330.0), false, "f28cbfff 25181fff 503542ff 503542ff 8d5e75ff 8d5e75ff 134837ff 134837ff 1348378c 0d261eff 13483780 1348371f 1348373d 184337ff c3a5b4ff 25181fff 1f14191a 1f141917 b18b9eff 1f141917 1f14190f 1f14191a fcfafbff f28cbfff 744e61ff 1f141966 1f1419a8 5c3d4dff faf7f9ff faf7f9ff 1f14191f 996680ff 0000002e")
+    assert_palette(sweep("Solid 75 70", .Solid, 75.0, 70.0, 0.0), false, "f28c8cff 251818ff 503535ff 503535ff 8d5e5eff 8d5e5eff 114031ff 114031ff 1140318c ffffffff 11403180 1140311f 1140313d 184337ff c3a5a5ff 251818ff 1f14141a 1f141417 b18b8bff 1f141417 1f14140f 1f14141a fcfafaff f28c8cff 744e4eff 1f141466 1f1414a8 5c3d3dff faf7f7ff faf7f7ff 1f14141f 996666ff 0000002e")
+    assert_palette(sweep("Solid 100 20", .Solid, 100.0, 20.0, 33.0), false, "ffffffff 251f18ff 816d56ff 816d56ff b1a08bff b6a591ff 238162ff 238162ff 2381628c 0d261eff 23816280 2381621f 2381623d 2e7f67ff f6f4f1ff 251f18ff 1f1a141a 1f1a1417 e4dfd7ff 1f1a1417 1f1a140f 1f1a141a fcfbfaff ffffffff 7a6852ff 1f1a1466 1f1a14a8 5c4e3dff faf9f7ff faf9f7ff 1f1a141f 998266ff 0000002e")
+    assert_palette(sweep("Solid 100 70", .Solid, 100.0, 70.0, 66.0), false, "ffffffff 232518ff 70744eff 70744eff aeb18bff aeb18bff 238162ff 238162ff 2381628c 0d261eff 23816280 2381621f 2381623d 2e7f67ff f5f6f1ff 232518ff 1e1f141a 1e1f1417 e3e4d7ff 1e1f1417 1e1f140f 1e1f141a fcfcfaff ffffffff 767a52ff 1e1f1466 1e1f14a8 595c3dff fafaf7ff fafaf7ff 1e1f141f 8e9362ff 0000002e")
+    assert_palette(sweep("Regular 0 20", .Regular, 0.0, 20.0, 99.0), true, "171916ff e7ede3ff 83a173ff 83a173ff 5a734dff 576e4aff 36c999ff 36c999ff 36c9998c 0d261eff 36c99980 36c9991f 36c9993d 7fd1b9ff 1e2619ff e7ede3ff ffffff1f ffffff10 222b1dff ffffff10 ffffff12 ffffff1f 171e14ff 00000033 94ae86ff ffffff47 ffffff8c c2d1baff 1f271acc 1f271ae6 ffffff1a 729261ff 00000066")
+    assert_palette(sweep("Regular 0 70", .Regular, 0.0, 70.0, 132.0), true, "080909ff e3ede5ff 73a17cff 73a17cff 4d7354ff 4a6e51ff 36c999ff 36c999ff 36c9998c ffffffff 36c99980 36c9991f 36c9993d 7fd1b9ff 0e140fff e3ede5ff ffffff1f ffffff10 111913ff ffffff10 ffffff12 ffffff1f 080c09ff 000000b3 86ae8eff ffffff47 ffffff8c bad1beff 0e1610cc 0e1610e6 ffffff1a 61926bff 00000066")
+    assert_palette(sweep("Regular 25 20", .Regular, 25.0, 20.0, 165.0), true, "1a4037ff e3edeaff 85aea3ff 8bb2a8ff 51796fff 4e756bff 36c999ff 36c999ff 36c9998c 0d261eff 36c99980 36c9991f 36c9993d 7fd1b9ff 2b403bff e3edeaff ffffff1f ffffff10 2e453fff ffffff10 ffffff12 ffffff1f 253833ff 0d735933 86aea4ff ffffff47 ffffff8c bad1cbff 2c413ccc 2c413ce6 ffffff1a 619286ff 00000066")
+    assert_palette(sweep("Regular 25 70", .Regular, 25.0, 70.0, 198.0), true, "124860ff e3eaedff 9db4beff 9db4beff 5d7e8cff 5e7f8dff 36c999ff 36c999ff 36c9998c 0d261eff 36c99980 36c9991f 36c9993d 7fd1b9ff 34464eff e3eaedff ffffff1f ffffff10 374b53ff ffffff10 ffffff12 ffffff1f 2e3f46ff 0d5473b3 86a2aeff ffffff47 ffffff8c bacad1ff 35474fcc 35474fe6 ffffff1a 7797a4ff 00000066")
+    assert_palette(sweep("Regular 45 20", .Regular, 45.0, 20.0, 231.0), true, "1e285fff e3e5edff 9197b6ff a4a8c2ff 596085ff 5a6187ff 36c999ff 36c999ff 36c9998c 0d261eff 36c99980 36c9991f 36c9993d 7fd1b9ff 393d55ff e3e5edff ffffff1f ffffff10 3c405aff ffffff10 ffffff12 ffffff1f 33374dff 1732cf33 868caeff ffffff47 ffffff8c babdd1ff 393e56cc 393e56e6 ffffff1a 7d84a9ff 00000066")
+    assert_palette(sweep("Regular 45 70", .Regular, 45.0, 70.0, 264.0), true, "511aa5ff e7e3edff b5aac6ff d0c8daff 8471a0ff 806c9dff 36c999ff 36c999ff 36c9998c 0d261eff 36c99980 36c9991f 36c9993d 7fd1b9ff 63537cff e7e3edff ffffff1f ffffff10 675681ff ffffff10 ffffff12 ffffff1f 5d4d74ff 6017cfb3 9686aeff ffffff47 ffffff8c c3bad1ff 64537dcc 64537de6 ffffff1a aea2c1ff 00000066")
+    assert_palette(sweep("Regular 50 20", .Regular, 50.0, 20.0, 297.0), false, "d994ddff 241825ff 4e3550ff 4e3550ff 8a5e8dff 8a5e8dff 134837ff 134837ff 1348378c 0d261eff 13483780 1348371f 1348373d 184337ff bc9dbeff 241825ff 1e141f1a 1e141f17 aa83acff 1e141f17 1e141f0f 1e141f1a fcfafcff db19e633 724e74ff 1e141f66 1e141fa8 5a3d5cff faf7facc faf7fae6 1e141f1f 966699ff 0000002e")
+    assert_palette(sweep("Regular 50 70", .Regular, 50.0, 70.0, 330.0), false, "e24895ff 000000ff 25181fff 25181fff 624152ff 624152ff 092019ff 092019ff 0920198c ffffffff 09201980 0920191f 0920193d 0b1e18ff a17289ff 000000ff 1f14191a 1f141917 8b5d74ff 1f141917 1f14190f 1f14191a fcfafbff e61980b3 49313dff 1f141966 1f1419a8 49313dff faf7f9cc faf7f9e6 1f14191f 996680ff 0000002e")
+    assert_palette(sweep("Regular 55 20", .Regular, 55.0, 20.0, 0.0), false, "de9c9cff 251818ff 563939ff 563939ff 936262ff 936262ff 134837ff 134837ff 1348378c 0d261eff 13483780 1348371f 1348373d 184337ff c1a2a2ff 251818ff 1f14141a 1f141417 b08888ff 1f141417 1f14140f 1f14141a fcfafaff e8303033 744e4eff 1f141466 1f1414a8 5c3d3dff faf7f7cc faf7f7e6 1f14141f 996666ff 0000002e")
+    assert_palette(sweep("Regular 55 70", .Regular, 55.0, 70.0, 33.0), false, "e4a659ff 251f18ff 493e31ff 493e31ff 816d56ff 816d56ff 134837ff 134837ff 1348378c 0d261eff 13483780 1348371f 1348373d 1b4b3dff a9957dff 251f18ff 1f1a141a 1f1a1417 968064ff 1f1a1417 1f1a140f 1f1a141a fcfbfaff e89530b3 685845ff 1f1a1466 1f1a14a8 5c4e3dff faf9f7cc faf9f7e6 1f1a141f 998266ff 0000002e")
+    assert_palette(sweep("Regular 75 20", .Regular, 75.0, 20.0, 66.0), false, "dee1bbff 232518ff 5f6241ff 5f6241ff 949966ff 949966ff 1c6950ff 1c6950ff 1c69508c 0d261eff 1c695080 1c69501f 1c69503d 266955ff cdcfb7ff 232518ff 1e1f141a 1e1f1417 babe9dff 1e1f1417 1e1f140f 1e1f141a fcfcfaff e8f28c33 767a52ff 1e1f1466 1e1f14a8 595c3dff fafaf7cc fafaf7e6 1e1f141f 888d5eff 0000002e")
+    assert_palette(sweep("Regular 75 70", .Regular, 75.0, 70.0, 99.0), false, "b9ec9eff 1d2518ff 516845ff 516845ff 7d9d6cff 7d9d6cff 1c6950ff 1c6950ff 1c69508c 0d261eff 1c695080 1c69501f 1c69503d 266955ff b5c7acff 1d2518ff 181f141a 181f1417 9eb692ff 181f1417 181f140f 181f141a fbfcfaff b0f28cb3 607a52ff 181f1466 181f14a8 485c3dff f8faf7cc f8faf7e6 181f141f 739362ff 0000002e")
+    assert_palette(sweep("Regular 100 20", .Regular, 100.0, 20.0, 132.0), false, "e2e6e3ff 18251bff 496e51ff 496e51ff 78a581ff 78a581ff 1e7156ff 1e7156ff 1e71568c 0d261eff 1e715680 1e71561f 1e71563d 28705bff d1e0d4ff 18251bff 141f161a 141f1617 b7cfbcff 141f1617 141f160f 141f161a fafcfbff ffffff33 527a5aff 141f1666 141f16a8 3d5c43ff f7faf8cc f7faf8e6 141f161f 669970ff 0000002e")
+    assert_palette(sweep("Regular 100 70", .Regular, 100.0, 70.0, 165.0), false, "f4f6f5ff 182522ff 4e746bff 4e746bff 85ada3ff 85ada3ff 20795cff 20795cff 20795c8c 0d261eff 20795c80 20795c1f 20795c3d 2b7861ff e5eeecff 182522ff 141f1c1a 141f1c17 cbdcd8ff 141f1c17 141f1c0f 141f1c1a fafcfcff ffffffb3 527a70ff 141f1c66 141f1ca8 3d5c54ff f7faf9cc f7faf9e6 141f1c1f 66998cff 0000002e")
+    assert_palette(sweep("Clear 0 20", .Clear, 0.0, 20.0, 198.0), true, "101112ff e3eaedff 7393a1ff 7393a1ff 4d6873ff 4a636eff 36c999ff 36c999ff 36c9998c ffffffff 36c99980 36c9991f 36c9993d 7fd1b9ff 141b1eff e3eaedff ffffff1f ffffff10 171f23ff ffffff10 ffffff12 ffffff1f 0e1316ff 00000033 86a2aeff ffffff47 ffffff8c bacad1ff 151c1fcc 151c1fe6 ffffff1a 618392ff 00000066")
+    assert_palette(sweep("Clear 0 70", .Clear, 0.0, 70.0, 231.0), true, "060607ff e3e5edff 737aa1ff 737aa1ff 4d5273ff 4a4f6eff 36c999ff 36c999ff 36c9998c ffffffff 36c99980 36c9991f 36c9993d 7fd1b9ff 0c0c11ff e3e5edff ffffff1f ffffff10 0f1016ff ffffff10 ffffff12 ffffff1f 060609ff 000000b3 868caeff ffffff47 ffffff8c babdd1ff 0c0d13cc 0c0d13e6 ffffff1a 616892ff 00000066")
+    assert_palette(sweep("Clear 25 20", .Clear, 25.0, 20.0, 264.0), true, "231439ff e7e3edff 907faaff 9a8bb2ff 5c4d73ff 5d4e75ff 36c999ff 36c999ff 36c9998c 0d261eff 36c99980 36c9991f 36c9993d 7fd1b9ff 2d2538ff e7e3edff ffffff1f ffffff10 31293dff ffffff10 ffffff12 ffffff1f 262030ff 360d7333 9686aeff ffffff47 ffffff8c c3bad1ff 2e2639cc 2e2639e6 ffffff1a 7f6b9cff 00000066")
+    assert_palette(sweep("Clear 25 70", .Clear, 25.0, 70.0, 297.0), true, "59105dff ece3edff b491b6ff b897baff 835985ff 855a87ff 36c999ff 36c999ff 36c9998c 0d261eff 36c99980 36c9991f 36c9993d 7fd1b9ff 4a324bff ece3edff ffffff1f ffffff10 4e3550ff ffffff10 ffffff12 ffffff1f 412c43ff 6e0d73b3 ac86aeff ffffff47 ffffff8c d0bad1ff 4b334ccc 4b334ce6 ffffff1a a277a4ff 00000066")
+    assert_palette(sweep("Clear 45 20", .Clear, 45.0, 20.0, 330.0), true, "581838ff ede3e8ff b691a3ff be9daeff 85596fff 875a70ff 36c999ff 36c999ff 36c9998c 0d261eff 36c99980 36c9991f 36c9993d 7fd1b9ff 4d3340ff ede3e8ff ffffff1f ffffff10 523644ff ffffff10 ffffff12 ffffff1f 442e39ff cf177333 ae869aff ffffff47 ffffff8c d1bac5ff 4e3441cc 4e3441e6 ffffff1a a4778eff 00000066")
+    assert_palette(sweep("Clear 45 70", .Clear, 45.0, 70.0, 0.0), true, "a21717ff f9f6f6ff d6c2c2ff dac8c8ff a97d7dff aa7f7fff 6ed8b6ff 6ed8b6ff 6ed8b68c 0d261eff 6ed8b680 6ed8b61f 6ed8b63d 86d4bdff 795151ff f9f6f6ff ffffff1f ffffff10 7e5454ff ffffff10 ffffff12 ffffff1f 714b4bff cf1717b3 ba9898ff ffffff47 ffffff8c d1babaff 7a5151cc 7a5151e6 ffffff1a c1a2a2ff 00000066")
+    assert_palette(sweep("Clear 50 20", .Clear, 50.0, 20.0, 33.0), false, "d0af86ff 251f18ff 504435ff 504435ff 87725aff 87725aff 134837ff 134837ff 1348378c 0d261eff 13483780 1348371f 1348373d 1b4b3dff b3a28dff 251f18ff 1f1a141a 1f1a1417 a18c73ff 1f1a1417 1f1a140f 1f1a141a fcfbfaff e68a1933 6e5e49ff 1f1a1466 1f1a14a8 5c4e3dff faf9f7cc faf9f7e6 1f1a141f 998266ff 0000002e")
+    assert_palette(sweep("Clear 50 70", .Clear, 50.0, 70.0, 66.0), false, "cede42ff 232518ff 595c3dff 595c3dff 888d5eff 888d5eff 1a604aff 1a604aff 1a604a8c 0d261eff 1a604a80 1a604a1f 1a604a3d 23614fff 989d6cff 232518ff 1e1f141a 1e1f1417 808559ff 1e1f1417 1e1f140f 1e1f141a fcfcfaff d1e619b3 767a52ff 1e1f1466 1e1f14a8 595c3dff fafaf7cc fafaf7e6 1e1f141f 888d5eff 0000002e")
+    assert_palette(sweep("Clear 55 20", .Clear, 55.0, 20.0, 99.0), false, "a6d18eff 1d2518ff 435639ff 435639ff 69875aff 69875aff 185843ff 185843ff 1858438c 0d261eff 18584380 1858431f 1858433d 205a49ff 9fb692ff 1d2518ff 181f141a 181f1417 88a578ff 181f1417 181f140f 181f141a fbfcfaff 71e83033 566e49ff 181f1466 181f14a8 485c3dff f8faf7cc f8faf7e6 181f141f 6e8d5eff 0000002e")
+    assert_palette(sweep("Clear 55 70", .Clear, 55.0, 70.0, 132.0), false, "54df70ff 18251bff 39563fff 39563fff 5e8d67ff 5e8d67ff 185843ff 185843ff 1858438c 0d261eff 18584380 1858431f 1858433d 205a49ff 77a580ff 18251bff 141f161a 141f1617 60906aff 141f1617 141f160f 141f161a fafcfbff 30e855b3 4e7455ff 141f1666 141f16a8 3d5c43ff f7faf8cc f7faf8e6 141f161f 62936cff 0000002e")
+    assert_palette(sweep("Clear 75 20", .Clear, 75.0, 20.0, 165.0), false, "add5cbff 182522ff 3d5c54ff 3d5c54ff 5e8d81ff 5e8d81ff 1a604aff 1a604aff 1a604a8c 0d261eff 1a604a80 1a604a1f 1a604a3d 23614fff a7c4bdff 182522ff 141f1c1a 141f1c17 8db3a9ff 141f1c17 141f1c0f 141f1c1a fafcfcff 8cf2d933 4e746bff 141f1c66 141f1ca8 3d5c54ff f7faf9cc f7faf9e6 141f1c1f 629387ff 0000002e")
+    assert_palette(sweep("Clear 75 70", .Clear, 75.0, 70.0, 198.0), false, "99d0e7ff 182125ff 3d535cff 3d535cff 668a99ff 668a99ff 185843ff 185843ff 1858438c 0d261eff 18584380 1858431f 1858433d 205a49ff a5bac3ff 182125ff 141c1f1a 141c1f17 8ba6b2ff 141c1f17 141c1f0f 141c1f1a fafbfcff 8cd4f2b3 526e7aff 141c1f66 141c1fa8 3d535cff f7f9facc f7f9fae6 141c1f1f 668a99ff 0000002e")
+    assert_palette(sweep("Clear 100 20", .Clear, 100.0, 20.0, 231.0), false, "d4d5d9ff 181a25ff 52587aff 52587aff 858badff 858badff 1c6950ff 1c6950ff 1c69508c 0d261eff 1c695080 1c69501f 1c69503d 23614fff c1c4d6ff 181a25ff 14161f1a 14161f17 a7abc4ff 14161f17 14161f0f 14161f1a fafbfcff ffffff33 52587aff 14161f66 14161fa8 3d425cff f7f8facc f7f8fae6 14161f1f 666e99ff 0000002e")
+    assert_palette(sweep("Clear 100 70", .Clear, 100.0, 70.0, 264.0), false, "f0eff1ff 1d1825ff 675681ff 675681ff 9a8bb1ff a091b6ff 20795cff 20795cff 20795c8c 0d261eff 20795c80 20795c1f 20795c3d 2b7861ff e3dfeaff 1d1825ff 18141f1a 18141f17 cdc5d8ff 18141f17 18141f0f 18141f1a fbfafcff ffffffb3 62527aff 18141f66 18141fa8 493d5cff f8f7facc f8f7fae6 18141f1f 7a6699ff 0000002e")
+}

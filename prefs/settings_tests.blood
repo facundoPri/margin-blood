@@ -1,0 +1,429 @@
+namespace prefs
+
+priv fn themed(name: str, hue: f32) -> ThemeSpec { ThemeSpec { name: name.clone(), hue } }
+
+/// [[Settings.load]] without the log.
+priv fn loaded(path: str) -> Settings needs { std.sys.Fs } {
+    let problems: Vec<str> = []
+    Settings.load(path, mut problems)
+}
+
+priv fn loaded_from(path: str) -> Settings needs { std.sys.Fs } {
+    let problems: Vec<str> = []
+    Settings.load_from(path, mut problems)
+}
+
+priv fn loaded_state(path: str) -> UiState needs { std.sys.Fs } {
+    let problems: Vec<str> = []
+    UiState.load(path, mut problems)
+}
+
+/// The file's fields as compact JSON text; `absent` for a missing one.
+priv fn on_disk(path: str, key: str) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let file = std.json.Value.parse(std.sys.Fs.read_text(path)?)?
+    let .Some(field) = file.get_view(key) else { return "absent" }
+    field.encode()
+}
+
+priv fn write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+const PATH: str = "/settings.json"
+
+test "custom themes shadowed by a built-in are renamed and stay active" {
+    let builtins = builtin_themes()
+    let settings = Settings {
+        theme: "Nord",
+        custom_themes: [themed("Nord", 1.0), themed("Mine", 2.0), themed("Dracula", 3.0)],
+    }
+    assert settings.rename_shadowed_themes(builtins)
+    assert settings.custom_themes[0].name == "Nord copy"
+    assert settings.custom_themes[1].name == "Mine"
+    assert settings.custom_themes[2].name == "Dracula copy"
+    assert settings.theme == "Nord copy"
+    let active = resolve_theme(settings.theme, builtins, settings.custom_themes)
+    assert active.hue == 1.0
+    assert !settings.rename_shadowed_themes(builtins)
+}
+
+test "load_from renames shadowed themes on disk" {
+    provide { std.sys.MemFs } {
+        write_text(PATH, r#"{"theme":"Tokyo Night","custom_themes":[
+            {"name":"Tokyo Night","hue":7},{"name":"Tokyo Night copy","hue":8}]}"#)?
+        let first = loaded_from(PATH)
+        assert first.theme == "Tokyo Night copy 2"
+        assert first.dark_theme == "Tokyo Night copy 2"
+        assert first.custom_themes[0].name == "Tokyo Night copy 2"
+        assert first.custom_themes[0].hue == 7.0
+        // The renames are saved, but the old key is never rewritten.
+        let disk = loaded(PATH)
+        assert disk.theme == "Tokyo Night"
+        disk.theme = first.theme.clone()
+        assert disk == first
+        // A renamed slot is saved too.
+        let edited = loaded(PATH)
+        edited.custom_themes[0].name = "Nord"
+        edited.light_theme = "Nord"
+        edited.save(PATH)?
+        assert loaded_from(PATH).light_theme == "Nord copy"
+        assert loaded(PATH).light_theme == "Nord copy"
+    }
+    // A built-in Nord chosen in v0.3 stays the built-in.
+    let builtin = Settings { theme: "Nord" }
+    assert !builtin.rename_shadowed_themes(builtin_themes())
+    assert builtin.theme == "Nord"
+}
+
+priv fn assert_migrates(theme: str, appearance: str, light: str, dark: str)
+    needs { std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, BadSetting } {
+    let themes = r#"[{"name":"Mine","mode":"Solid","lightness":96}]"#
+    write_text(PATH, "{\"theme\": \"$theme\", \"font_size\": 12, \"future\": {\"x\": 1}, \"custom_themes\": $themes}")?
+    let first = loaded_from(PATH)
+    assert on_disk(PATH, "appearance")? == "\"$appearance\""
+    assert on_disk(PATH, "light_theme")? == "\"$light\""
+    assert on_disk(PATH, "dark_theme")? == "\"$dark\""
+    assert on_disk(PATH, "accent")? == "\"Theme\""
+    assert on_disk(PATH, "theme")? == "\"$theme\""
+    // Unknown keys survive, and no theme is rewritten.
+    assert on_disk(PATH, "future")? == "{\"x\":1}"
+    assert on_disk(PATH, "font_size")? == "12"
+    assert on_disk(PATH, "custom_themes")? == themes
+    // Once: a later load changes nothing, even after a choice.
+    let chosen = first.clone()
+    chosen.appearance = .System
+    save_setting(PATH, chosen, .Appearance)?
+    assert loaded_from(PATH) == chosen
+}
+
+test "a pre-0.5 file is migrated once and keeps its theme key" {
+    provide { std.sys.MemFs } {
+        assert_migrates("Paper", "Light", "Paper", "Margin")?
+        assert_migrates("Nord", "Dark", "Daylight", "Nord")?
+        assert_migrates("Mine", "Light", "Mine", "Margin")?
+    }
+}
+
+test "a fresh file follows the system, and the look round-trips" {
+    provide { std.sys.MemFs } {
+        let settings = loaded_from(PATH)
+        assert settings == Settings {}
+        assert settings.appearance == .System
+        assert !std.sys.Fs.exists(PATH)?
+        // A file without `theme` is not a pre-0.4.0-beta.4 choice.
+        write_text(PATH, r#"{"font_size": 14}"#)?
+        assert loaded_from(PATH).appearance == .System
+        assert on_disk(PATH, "appearance")? == "absent"
+
+        let look = Look { appearance: .Dark, light_theme: "Paper", dark_theme: "Nord", accent: .System }
+        let keys = settings.set_look(look)
+        assert keys == [.Appearance, .LightTheme, .DarkTheme, .Accent]
+        assert settings.set_look(look).len() == 0
+        for key in keys { save_setting(PATH, settings, key)? }
+        assert loaded_from(PATH).look() == look
+        assert on_disk(PATH, "font_size")? == "14"
+        assert on_disk(PATH, "theme")? == "absent"
+    }
+}
+
+test "a missing file gives the defaults" {
+    provide { std.sys.MemFs } {
+        let problems: Vec<str> = []
+        assert Settings.load(PATH, mut problems) == Settings {}
+        assert UiState.load("/state.json", mut problems) == UiState {}
+        // A first launch is nothing to report.
+        assert problems.len() == 0
+    }
+}
+
+test "a corrupt file gives the defaults and says so" {
+    provide { std.sys.MemFs } {
+        for junk in ["", "{", "not json", "[1,2]", r#"{"font_size": "big"}"#] {
+            write_text(PATH, junk)?
+            let problems: Vec<str> = []
+            assert Settings.load(PATH, mut problems) == Settings {}
+            assert problems.len() == 1
+        }
+    }
+}
+
+test "a partial file keeps the given fields and ignores unknown ones" {
+    provide { std.sys.MemFs } {
+        write_text(PATH, r#"{ "hotkey": "alt+Space", "theme": "light", "future": {"x": 1} }"#)?
+        let s = loaded(PATH)
+        assert s.hotkey == "alt+Space"
+        assert s.font_size == Settings {}.font_size
+        assert !s.hide_on_blur
+        assert s.show_format_bar
+        assert !s.format_bar_collapsed
+        assert !s.auto_size
+    }
+}
+
+test "save then load round-trips and creates dirs" {
+    provide { std.sys.MemFs } {
+        let state = UiState { last_note: .Some("20261211-101500"), frame: .Some(rect(10.0, 20.5, 720.0, 440.0)) }
+        state.save("/a/b/state.json")?
+        assert loaded_state("/a/b/state.json") == state
+
+        let settings = Settings {
+            hotkey: "shift+alt+KeyM",
+            font_size: 16.0,
+            hide_on_blur: true,
+            show_format_bar: false,
+            format_bar_collapsed: true,
+            auto_size: true,
+            theme: "Paper",
+            notes_dir: .Some("/tmp/elsewhere/notes"),
+            blood: BloodSettings { enabled: false, intensity: 0.25, drips: false, heartbeat: false, reduce_motion: true, sound: true },
+        }
+        settings.save(PATH)?
+        assert loaded(PATH) == settings
+    }
+}
+
+test "save replaces an existing file and leaves no temp files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/dir")?
+        write_text("/dir/settings.json", "{ old and corrupt")?
+        Settings {}.save("/dir/settings.json")?
+        assert loaded("/dir/settings.json") == Settings {}
+        assert std.sys.Fs.list("/dir")?.len() == 1
+    }
+}
+
+test "save_setting changes only that field" {
+    provide { std.sys.MemFs } {
+        let ours = Settings { font_size: 17.0 }
+
+        // Missing: written in full.
+        save_setting(PATH, ours, .FontSize)?
+        assert loaded(PATH) == ours
+
+        // Edited by hand since launch: those edits and unknown keys survive.
+        write_text(PATH, r#"{"hotkey": "alt+Space", "font_size": 12, "future": [1]}"#)?
+        save_setting(PATH, ours, .FontSize)?
+        assert std.sys.Fs.read_text(PATH)?
+            == "{\n  \"hotkey\": \"alt+Space\",\n  \"font_size\": 17.0,\n  \"future\": [\n    1\n  ]\n}\n"
+        let hidden = Settings { show_format_bar: false, ..ours.clone() }
+        save_setting(PATH, hidden, .ShowFormatBar)?
+        assert on_disk(PATH, "show_format_bar")? == "false"
+        assert on_disk(PATH, "font_size")? == "17.0"
+
+        // Broken: not rewritten.
+        for junk in ["{ half", "[1, 2]"] {
+            write_text(PATH, junk)?
+            assert save_refusal(ours, .FontSize)? != ""
+            assert std.sys.Fs.read_text(PATH)? == junk
+        }
+    }
+}
+
+/// Why saving `key` is refused; empty when it is saved.
+priv fn save_refusal(settings: Settings, key: SettingKey) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    save_setting(PATH, settings, key) catch {
+        BadSetting { why } => return why,
+        _ => ?,
+    }
+    ""
+}
+
+test "new fields default when missing" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("MARGIN_HOME", "/m")])?) } {
+        write_text(PATH, r#"{"hotkey": "alt+Space"}"#)?
+        let s = loaded(PATH)
+        assert s.theme == DEFAULT_THEME
+        assert s.custom_themes.len() == 0
+        assert s.notes_dir is .None
+        assert s.blood == BloodSettings {}
+        assert s.notes_folder() == "/m/notes"
+        s.notes_dir = .Some("/x/notes")
+        assert s.notes_folder() == "/x/notes"
+    }
+}
+
+test "theme, hotkey and notes_dir are rewritten one at a time" {
+    provide { std.sys.MemFs } {
+        write_text(PATH, r#"{"hotkey": "alt+Space", "theme": "Margin", "font_size": 12, "future": {"a": 1}}"#)?
+        let ours = Settings { theme: "Paper", hotkey: "ctrl+alt+KeyM", notes_dir: .Some("/tmp/n"), font_size: 20.0 }
+        save_setting(PATH, ours, .Theme)?
+        assert on_disk(PATH, "theme")? == "\"Paper\""
+        assert on_disk(PATH, "hotkey")? == "\"alt+Space\""
+        assert on_disk(PATH, "notes_dir")? == "absent"
+        save_setting(PATH, ours, .Hotkey)?
+        assert on_disk(PATH, "hotkey")? == "\"ctrl+alt+KeyM\""
+        assert on_disk(PATH, "font_size")? == "12"
+        save_setting(PATH, ours, .NotesDir)?
+        assert on_disk(PATH, "notes_dir")? == "\"/tmp/n\""
+        ours.notes_dir = .None
+        save_setting(PATH, ours, .NotesDir)?
+        assert on_disk(PATH, "notes_dir")? == "null"
+        assert loaded(PATH).notes_dir is .None
+        save_setting(PATH, ours, .CustomThemes)?
+        assert on_disk(PATH, "custom_themes")? == "[]"
+        assert on_disk(PATH, "future")? == "{\"a\":1}"
+    }
+}
+
+test "custom themes round-trip and rewrite alone" {
+    provide { std.sys.MemFs } {
+        write_text(PATH, r#"{"theme": "Mine", "future": 1}"#)?
+        let ours = Settings { theme: "Mine", custom_themes: [themed("Mine", 123.0)] }
+        save_setting(PATH, ours, .CustomThemes)?
+        let s = loaded(PATH)
+        assert s.custom_themes == [themed("Mine", 123.0)]
+        assert s.theme == "Mine"
+        assert on_disk(PATH, "future")? == "1"
+        assert on_disk(PATH, "hotkey")? == "absent"
+    }
+}
+
+test "one bad field or theme costs only itself" {
+    provide { std.sys.MemFs } {
+        let text = r#"{
+            "hotkey": 5,
+            "font_size": 18,
+            "theme": "Mine",
+            "notes_dir": "/x/notes",
+            "custom_themes": [
+                {"name": "Mine", "hue": 10},
+                {"name": "Broken", "hue": "red"},
+                {"name": "Future", "mode": "Hologram"}
+            ]
+        }"#
+        write_text(PATH, text)?
+        let problems: Vec<str> = []
+        let s = Settings.load(PATH, mut problems)
+        assert problems.len() == 2
+        assert s.hotkey == Settings {}.hotkey
+        assert s.font_size == 18.0
+        assert s.theme == "Mine"
+        assert s.notes_dir == .Some("/x/notes")
+        // Only the broken theme is skipped, and an unknown mode falls back.
+        assert s.custom_themes.len() == 2
+        assert s.custom_themes[0].name == "Mine"
+        assert s.custom_themes[0].hue == 10.0
+        assert s.custom_themes[1].name == "Future"
+        assert s.custom_themes[1].mode == .Regular
+
+        // Writing the themes back would delete "Broken": refused, untouched.
+        assert std.text.contains(save_refusal(s, .CustomThemes)?, "custom_themes")
+        assert std.sys.Fs.read_text(PATH)? == text
+        // A bad scalar holds nothing else: setting it replaces it.
+        save_setting(PATH, s, .Hotkey)?
+        assert on_disk(PATH, "hotkey")? == "\"ctrl+cmd+KeyN\""
+        let file = std.json.Value.parse(std.sys.Fs.read_text(PATH)?)?
+        assert file.get_view("custom_themes") is .Some(themes) && themes.len() == 3
+    }
+}
+
+test "ensure_settings_file writes the defaults only when missing" {
+    provide { std.sys.MemFs } {
+        ensure_settings_file("/Margin/settings.json")?
+        assert loaded("/Margin/settings.json") == Settings {}
+        write_text(PATH, r#"{"font_size": 18}"#)?
+        ensure_settings_file(PATH)?
+        assert loaded(PATH).font_size == 18.0
+    }
+}
+
+test "blood settings tolerate a missing, partial or broken object" {
+    provide { std.sys.MemFs } {
+        write_text(PATH, r#"{"blood": {"intensity": 0.9, "drips": "yes", "gore": 11}}"#)?
+        assert loaded(PATH).blood == BloodSettings { intensity: 0.9 }
+        write_text(PATH, r#"{"blood": {"intensity": 7, "enabled": false}}"#)?
+        assert loaded(PATH).blood == BloodSettings { intensity: 1.0, enabled: false }
+        write_text(PATH, r#"{"blood": 3, "font_size": 14}"#)?
+        assert loaded(PATH).blood == BloodSettings {}
+        assert loaded(PATH).font_size == 14.0
+        save_setting(PATH, Settings {}, .Blood)?
+        assert on_disk(PATH, "blood")?
+            == r#"{"enabled":true,"intensity":0.6,"drips":true,"heartbeat":true,"reduce_motion":false,"sound":false}"#
+    }
+}
+
+test "a renamed or deleted theme leaves its slots" {
+    let look = Look { light_theme: "Mine", dark_theme: "Mine" }
+    look.rename_theme("Mine", "Dusk")
+    assert look == Look { light_theme: "Dusk", dark_theme: "Dusk" }
+    look.dark_theme = "Nord"
+    look.forget_theme("Dusk")
+    assert look == Look { light_theme: "Daylight", dark_theme: "Nord" }
+}
+
+// Recorded from the Rust edition's `serde_json::to_string_pretty`, plus `blood`.
+test "the file is written as the Rust edition writes it" {
+    provide { std.sys.MemFs } {
+        let s = Settings { custom_themes: [find_theme("Nord", [])], notes_dir: .Some("/x/ñ \"q\"\n") }
+        s.save(PATH)?
+        assert std.sys.Fs.read_text(PATH)? == r#"{
+  "hotkey": "ctrl+cmd+KeyN",
+  "font_size": 15.0,
+  "hide_on_blur": false,
+  "show_format_bar": true,
+  "format_bar_collapsed": false,
+  "auto_size": false,
+  "theme": "Margin",
+  "appearance": "System",
+  "light_theme": "Daylight",
+  "dark_theme": "Margin",
+  "accent": "Theme",
+  "custom_themes": [
+    {
+      "name": "Nord",
+      "mode": "Regular",
+      "opacity": 94.0,
+      "tint": 0.0,
+      "hue": 220.0,
+      "saturation": 16.363638,
+      "lightness": 21.568628,
+      "accent_hue": 193.33334,
+      "accent_saturation": 43.373497,
+      "accent_lightness": 67.45098,
+      "result_hue": 92.399994,
+      "result_saturation": 27.777779,
+      "result_lightness": 64.70589,
+      "text": [
+        217.5,
+        26.666668,
+        94.117645
+      ],
+      "text_dim": [
+        218.82352,
+        27.868858,
+        88.03922
+      ],
+      "code_bg": [
+        221.73912,
+        16.312057,
+        27.64706
+      ]
+    }
+  ],
+  "notes_dir": "/x/ñ \"q\"\n",
+  "blood": {
+    "enabled": true,
+    "intensity": 0.6,
+    "drips": true,
+    "heartbeat": true,
+    "reduce_motion": false,
+    "sound": false
+  }
+}
+"#
+        UiState { last_note: .Some("a"), frame: .Some(rect(10.0, 20.5, 720.0, 440.0)) }.save(PATH)?
+        assert std.sys.Fs.read_text(PATH)? == r#"{
+  "last_note": "a",
+  "frame": [
+    10.0,
+    20.5,
+    720.0,
+    440.0
+  ]
+}
+"#
+    }
+}

@@ -1,0 +1,105 @@
+//! JSON helpers for the settings files.
+
+namespace prefs
+
+/// Why a stored value can't be used.
+@derive(Eq, Show)
+pub struct BadSetting {
+    pub why: str
+}
+
+/// `x` as serde writes an `f32`: the shortest digits that read back, with a
+/// decimal point (`15.0`).
+priv fn json_number(x: f32) -> std.json.Value {
+    if !x.is_finite() { return .Null }
+    let text: str = ""
+    text.push_f32_shortest(x)
+    .Number(std.json.Number { text })
+}
+
+priv fn json_numbers(xs: [f32]) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new()
+    for x in xs { items.push(json_number(x)) }
+    .List(items)
+}
+
+priv fn json_f32(v: std.json.Value) -> f32 fails { BadSetting } {
+    let .Some(x) = v.as_f64() else { fail BadSetting { why: "expected a number" } }
+    x.to_f32()
+}
+
+/// A list of exactly `n` numbers.
+priv fn json_f32s(v: std.json.Value, n: u64) -> Vec<f32> fails { BadSetting } {
+    if !v.is_array() || v.len() != n { fail BadSetting { why: "expected a list of $n numbers" } }
+    let out: Vec<f32> = []
+    for i in 0..n {
+        if v.at_view(i) is .Some(item) { out.push(json_f32(item)?) }
+    }
+    out
+}
+
+priv fn str_field(v: std.json.Value, key: str, default: str) -> str fails { BadSetting } {
+    let .Some(field) = v.get_view(key) else { return default.clone() }
+    let .Some(s) = field.as_str() else { fail BadSetting { why: "`$key` must be text" } }
+    s
+}
+
+priv fn f32_field(v: std.json.Value, key: str, default: f32) -> f32 fails { BadSetting } {
+    let .Some(field) = v.get_view(key) else { return default }
+    json_f32(field)?
+}
+
+priv fn json_str(v: std.json.Value) -> str fails { BadSetting } {
+    let .Some(s) = v.as_str() else { fail BadSetting { why: "expected text" } }
+    s
+}
+
+priv fn json_bool(v: std.json.Value) -> bool fails { BadSetting } {
+    let .Some(b) = v.as_bool() else { fail BadSetting { why: "expected true or false" } }
+    b
+}
+
+/// The JSON object in the file at `path`. A missing file is `.None`; one that
+/// can't be read or holds anything else is too, with a line in `problems`.
+priv fn load_object(path: str, mut problems: Vec<str>) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        std.sys.IoError { kind, .. } => {
+            problems.push("cannot read $path: ${kind.message()}")
+            return .None
+        },
+        std.Malformed { .. } => {
+            problems.push("cannot read $path: not UTF-8 text")
+            return .None
+        },
+    }
+    let file = std.json.Value.parse(text) catch {
+        std.json.Bad { .. } => {
+            problems.push("ignoring $path: not valid JSON")
+            return .None
+        },
+    }
+    if !file.is_object() {
+        problems.push("ignoring $path: not a JSON object")
+        return .None
+    }
+    .Some(file)
+}
+
+/// Writes `value` indented, with a newline at the end, atomically.
+priv fn write_json(path: str, value: std.json.Value) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.json.format_pretty(value.encode()) catch {
+        // Unreachable: `encode` writes valid JSON.
+        std.json.Bad { .. } => fail std.sys.IoError { kind: .Invalid, path: path.clone() },
+    }
+    text.push_ascii('\n')
+    write_text_atomic(path, text)?
+}
+
+/// Writes `text` atomically (a synced temp file next to `path`, renamed over
+/// it), creating parent dirs.
+priv fn write_text_atomic(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(path) ?? ""
+    if dir != "" { std.sys.Fs.make_dir_all(dir)? }
+    std.sys.Fs.write_durable(path, std.bytes.of_str(text), .Stable)?
+}

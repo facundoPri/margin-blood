@@ -1,0 +1,143 @@
+namespace prefs
+
+priv fn at_top(query: str, state: ActionState) -> Vec<str> {
+    let list = ActionList { state }
+    list.labels(list.entries(query))
+}
+
+priv fn headers(entries: [Entry]) -> Vec<str> {
+    let titles: Vec<str> = []
+    for entry in entries {
+        if entry is .Header { title } { titles.push(title.clone()) }
+    }
+    titles
+}
+
+priv fn action_row(label: str) -> u64 {
+    for i in 0..ACTIONS.len {
+        if ACTIONS[i].label == label { return i }
+    }
+    ACTIONS.len
+}
+
+test "the top level lists the commands without the format rows" {
+    let list = ActionList { state: ActionState {} }
+    let entries = list.entries("")
+    let labels = list.labels(entries)
+    let first = [
+        "New Note", "Duplicate Note", "Pin Note", "Browse Notes", "Settings", "Format…", "Hide Formatting Bar",
+    ]
+    for i in 0..first.len { assert labels[i] == first[i] }
+    // Groups are separated, not titled.
+    assert headers(entries).len() == 0
+    assert entries.contains(.Separator)
+    assert !labels.contains("Bold")
+    assert entries[0] == .Row(0)
+    assert entries[entries.len() - 1] is .Row { .. }
+
+    // Every action is reachable.
+    let nested = ActionList { state: ActionState {}, level: .Format }
+    let format = nested.entries("")
+    assert labels.len() + nested.labels(format).len() == ACTIONS.len
+    assert headers(format) == ["Inline", "Block"]
+}
+
+test "a top-level search also finds format commands under a header" {
+    let list = ActionList { state: ActionState {} }
+    let bold = list.entries("bold")
+    assert headers(bold) == ["Format"]
+    assert list.labels(bold) == ["Bold"]
+    // Top-level hits come first, format hits after the header.
+    let nested = false
+    for entry in list.entries("note") {
+        match entry {
+            .Header { .. } => { nested = true },
+            .Row { row } => assert ACTIONS[row].group.is_format() == nested,
+            .Separator => assert false,
+        }
+    }
+    // The nested list only searches format commands.
+    let format = ActionList { state: ActionState {}, level: .Format }
+    assert !format.labels(format.entries("note")).contains("New Note")
+}
+
+test "a query filters fuzzily, best first" {
+    let state = ActionState {}
+    assert at_top("dup", state) == ["Duplicate Note"]
+    let zoom = at_top("zoom", state)
+    assert zoom[0] == "Zoom In" && zoom[1] == "Zoom Out"
+    // Subsequence over word starts.
+    assert at_top("nn", state)[0] == "New Note"
+    assert filter_actions("xyzzy", state, .Top).len() == 0
+}
+
+test "the pin row follows the current note" {
+    let pinned = ActionState { pinned: true }
+    assert at_top("", pinned).contains("Unpin Note")
+    assert at_top("unpin", pinned) == ["Unpin Note"]
+    assert at_top("", ActionState {}).contains("Pin Note")
+}
+
+test "toggle rows offer the opposite of their state" {
+    let off = at_top("", ActionState {})
+    assert off.contains("Hide Formatting Bar")
+    assert off.contains("Enable Fit to Content")
+    assert off.contains("Blood Mode")
+    let on = ActionState { format_bar_hidden: true, auto_size: true, blood_on: true }
+    assert at_top("formatting", on) == ["Show Formatting Bar"]
+    assert at_top("fit to", on) == ["Disable Fit to Content"]
+    assert at_top("blood", on) == ["Leave Blood Mode"]
+    let row = action_row("Blood Mode")
+    assert ACTIONS[row].shown_icon(on) == .DropletOff
+    assert ACTIONS[row].shown_icon(ActionState {}) == .Droplet
+}
+
+test "Format opens the nested list and back returns" {
+    let list = ActionList { state: ActionState {} }
+    let format = action_row("Format…")
+    // It opens a list, runs nothing.
+    assert list.confirm(format) is .None
+    assert list.open(format)
+    assert list.level == .Format
+    assert list.placeholder() == "Format as…"
+    let bold = action_row("Bold")
+    // A command row is confirmed, not opened.
+    assert !list.open(bold)
+    assert list.confirm(bold) == .Some(.Bold)
+    assert list.back()
+    assert list.level == .Top
+    // Nothing above the top level.
+    assert !list.back()
+}
+
+test "navigation rows are disabled at the ends" {
+    let first = ActionState { has_next: true }
+    assert !ACTIONS[action_row("Previous Note")].enabled(first)
+    assert ACTIONS[action_row("Next Note")].enabled(first)
+    assert ACTIONS[action_row("New Note")].enabled(first)
+}
+
+test "shortcut labels use mac symbols in order" {
+    assert shortcut_label("cmd-shift-p") == "⇧⌘P"
+    assert shortcut_label("cmd-shift-backspace") == "⇧⌘⌫"
+    assert shortcut_label("cmd-alt-1") == "⌥⌘1"
+    assert shortcut_label("cmd-[") == "⌘["
+    assert shortcut_label("cmd--") == "⌘-"
+    assert shortcut_label("cmd-enter") == "⌘↩"
+    assert shortcut_label("cmd-shift-/") == "⇧⌘/"
+    assert shortcut_label("escape") == "Esc"
+    assert shortcut_label("ctrl-cmd-s") == "⌃⌘S"
+}
+
+test "every action has a unique label and groups are contiguous" {
+    let labels: Vec<str> = []
+    let closed: Vec<Group> = []
+    for i in 0..ACTIONS.len {
+        let label = ACTIONS[i].label.clone()
+        assert_that(!labels.contains(label), label)
+        labels.push(label.clone())
+        let group = ACTIONS[i].group
+        if i > 0 && ACTIONS[i - 1].group != group { closed.push(ACTIONS[i - 1].group) }
+        assert_that(!closed.contains(group), "$label is split from its group")
+    }
+}

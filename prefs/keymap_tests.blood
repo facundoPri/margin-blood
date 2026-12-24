@@ -1,0 +1,57 @@
+namespace prefs
+
+/// Checks that `chord` is no other action's in `seen`, and notes it there.
+priv fn claim(mut seen: Vec<(Hotkey, Action)>, chord: str, action: Action) needs { std.test.Asserts } {
+    let hotkey = bound(chord)
+    assert_that(hotkey is .Some(_), "$chord is no shortcut")
+    let .Some(key) = hotkey else { return }
+    for (taken, owner) in seen { assert_that(taken != key || owner == action, "$chord is bound twice") }
+    seen.push((key, action))
+}
+
+priv fn bound(chord: str) -> Option<Hotkey> { Keystroke.parse(chord)?.hotkey() }
+
+priv fn bound_action(chord: str) -> Option<Action> {
+    let key = bound(chord)?
+    for binding in WINDOW_KEYS { if bound(binding.chord) == .Some(key) { return .Some(binding.action) } }
+    for binding in EDITOR_KEYS { if bound(binding.chord) == .Some(key) { return .Some(binding.action) } }
+    .None
+}
+
+test "no two actions share a shortcut" {
+    let seen: Vec<(Hotkey, Action)> = []
+    for binding in WINDOW_KEYS { claim(mut seen, binding.chord, binding.action) }
+    for binding in EDITOR_KEYS { claim(mut seen, binding.chord, binding.action) }
+}
+
+test "every row's shortcut runs its own action" {
+    let unbound: Vec<str> = []
+    for spec in ACTIONS {
+        let chord = spec.keystroke ?? ""
+        if chord == "" { unbound.push(spec.label.clone()) }
+        let expected: Option<Action> = if spec.command is .Run(action) && chord != "" { .Some(action) } else { .None }
+        assert_that(bound_action(chord) == expected, spec.label)
+    }
+    assert unbound == ["Format…", "Open settings.json"]
+}
+
+test "the blood shortcuts were free" {
+    for chord in ["cmd-shift-b", "ctrl-cmd-s", "cmd-shift-k"] {
+        let uses: u64 = 0
+        for binding in WINDOW_KEYS { if bound(binding.chord) == bound(chord) { uses += 1 } }
+        assert_that(uses == 1, chord)
+        for binding in EDITOR_KEYS { assert bound(binding.chord) != bound(chord) }
+        for other in OTHER_CHORDS { assert bound(other) != bound(chord) }
+        for system in SYSTEM_CHORDS { assert Hotkey.parse(system) != bound(chord) }
+    }
+}
+
+test "a global hotkey can't take one of Margin's shortcuts" {
+    let in_app = in_app_hotkeys()
+    for spec in ["cmd+KeyK", "shift+cmd+KeyP", "shift+cmd+KeyB", "ctrl+cmd+KeyS", "ctrl+KeyN", "cmd+Digit0"] {
+        let key = Hotkey.parse(spec)
+        assert_that(key is .Some(k) && in_app.contains(k), spec)
+    }
+    let .Some(standard) = Hotkey.parse(Settings {}.hotkey) else { fail NotFound {} }
+    assert !in_app.contains(standard)
+}

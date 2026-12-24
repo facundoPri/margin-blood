@@ -1,0 +1,111 @@
+namespace prefs
+
+/// A 1512×944 laptop screen (visible frame below the menu bar).
+const SCREEN: Frame = Frame { x: 0.0, y: 0.0, w: 1512.0, h: 944.0 }
+
+priv fn rect(x: f32, y: f32, w: f32, h: f32) -> Frame { Frame { x, y, w, h } }
+
+test "Below centers on the note under the title bar and may overhang" {
+    // A short 320 pt note: the panel hangs far past its bottom.
+    let note = rect(400.0, 500.0, 320.0, 200.0)
+    let panel = place(note, 320.0, 420.0, .Below, SCREEN)
+    assert (panel.w, panel.h) == (320.0, 420.0)
+    assert panel.x == 400.0
+    assert panel.top() == 700.0 - POPOVER_TOP
+    assert panel.y < note.y
+    // Wider than the note: still centered on it.
+    assert place(note, 400.0, 300.0, .Below, SCREEN).x + 200.0 == 400.0 + 160.0
+}
+
+test "Below is clamped to the visible frame on every edge" {
+    // Note near the bottom: pushed up, still on screen.
+    assert place(rect(500.0, 10.0, 400.0, 300.0), 360.0, 440.0, .Below, SCREEN).y == POPOVER_MARGIN
+    // Near the left and right edges.
+    assert place(rect(-100.0, 400.0, 320.0, 300.0), 360.0, 440.0, .Below, SCREEN).x == POPOVER_MARGIN
+    let right = place(rect(1400.0, 400.0, 320.0, 300.0), 360.0, 440.0, .Below, SCREEN)
+    assert right.x + right.w == 1512.0 - POPOVER_MARGIN
+    // A note dragged above the visible top (under the menu bar).
+    assert place(rect(500.0, 900.0, 320.0, 300.0), 360.0, 440.0, .Below, SCREEN).top() == 944.0 - POPOVER_MARGIN
+}
+
+test "a Below popup keeps its top when its height changes" {
+    let note = rect(400.0, 300.0, 320.0, 400.0)
+    let tall = place(note, 360.0, 440.0, .Below, SCREEN)
+    for height in [254.0f32, 106.0] {
+        let shorter = place(note, 360.0, height, .Below, SCREEN)
+        assert (shorter.x, shorter.w, shorter.top()) == (tall.x, tall.w, tall.top())
+    }
+
+    // A note low on the screen: opened short, the panel hangs from the bar;
+    // filtering grows and shrinks it from that same top while it fits above
+    // the screen's bottom margin.
+    let low = rect(400.0, 20.0, 320.0, 300.0)
+    let bar = 320.0 - POPOVER_TOP
+    let opened = place(low, 360.0, 106.0, .Below, SCREEN)
+    assert opened.top() == bar
+    let frame = opened
+    for height in [254.0f32, 106.0, bar - POPOVER_MARGIN, 180.0] {
+        let .Some(resized) = resize_keeping_top(frame, height, SCREEN) else { fail NotFound {} }
+        frame = resized
+        assert frame.top() == bar
+        assert (frame.x, frame.w) == (opened.x, opened.w)
+        assert frame.h == height
+    }
+    // Taller than the room below: placed from scratch instead (never cut
+    // short, never zero high); so is a frame from another screen.
+    assert resize_keeping_top(frame, 440.0, SCREEN) is .None
+    assert resize_keeping_top(rect(0.0, -500.0, 360.0, 200.0), 106.0, SCREEN) is .None
+    assert resize_keeping_top(frame, 0.0, SCREEN) is .None
+
+    // The note moving or resizing places it from scratch: the tall panel is
+    // then pushed up to stay whole on screen.
+    let pushed = place(low, 360.0, 440.0, .Below, SCREEN)
+    assert (pushed.y, pushed.h) == (POPOVER_MARGIN, 440.0)
+    assert pushed.top() > bar
+    assert place(rect(400.0, 400.0, 320.0, 300.0), 360.0, 440.0, .Below, SCREEN).top() == 700.0 - POPOVER_TOP
+}
+
+test "a popup larger than the screen shrinks to fit" {
+    let small = rect(0.0, 0.0, 800.0, 500.0)
+    let frame = place(rect(100.0, 100.0, 400.0, 300.0), 440.0, 560.0, .Below, small)
+    assert frame.h == 500.0 - 2.0 * POPOVER_MARGIN
+    assert frame.y == POPOVER_MARGIN
+}
+
+test "Around sits above its button and flips below without room" {
+    // A 320×400 note at (200, 300); the button's top-left is 100 pt in from
+    // its left and 360 pt down from its top, i.e. (-220, -40) from its
+    // bottom-right corner.
+    let note = rect(200.0, 300.0, 320.0, 400.0)
+    let menu = place(note, 200.0, 120.0, .Around { button: rect(-220.0, -40.0, 26.0, 22.0) }, SCREEN)
+    assert menu.x + menu.w / 2.0 == 200.0 + 113.0
+    assert menu.y == 700.0 - 360.0 + BUTTON_GAP
+    // A note at the top of the screen with the button near its top: no room
+    // above, so the menu opens below the button.
+    let high = rect(200.0, 544.0, 320.0, 400.0)
+    let below = place(high, 200.0, 120.0, .Around { button: rect(-220.0, -390.0, 26.0, 22.0) }, SCREEN)
+    assert below.top() == 944.0 - 10.0 - 22.0 - BUTTON_GAP
+}
+
+test "Around follows its button in the corner when the note resizes" {
+    let around: Placement = .Around { button: rect(-60.0, -40.0, 24.0, 22.0) }
+    let small = place(rect(200.0, 300.0, 320.0, 400.0), 200.0, 120.0, around, SCREEN)
+    // Wider to the right and taller downwards (auto-size keeps the top).
+    let large = place(rect(200.0, 200.0, 900.0, 500.0), 200.0, 120.0, around, SCREEN)
+    assert large.x - small.x == 900.0 - 320.0
+    assert large.y - small.y == 200.0 - 300.0
+    assert (large.w, large.h) == (small.w, small.h)
+}
+
+test "placement uses the note's own screen" {
+    // A second screen left of the laptop, lower origin.
+    let external = rect(-2560.0, -200.0, 2560.0, 1415.0)
+    let panel = place(rect(-2500.0, 0.0, 320.0, 300.0), 320.0, 420.0, .Below, external)
+    assert panel.x == -2500.0
+    assert panel.y >= -200.0 + POPOVER_MARGIN
+    assert panel.top() <= 300.0 - POPOVER_TOP + 0.01
+    assert panel.w == 320.0
+    // Right at that screen's left edge: clamped to it, not the laptop.
+    let edge = place(rect(-2600.0, 0.0, 320.0, 300.0), 360.0, 420.0, .Below, external)
+    assert edge.x == -2560.0 + POPOVER_MARGIN
+}

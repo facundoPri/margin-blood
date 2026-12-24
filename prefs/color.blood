@@ -1,0 +1,91 @@
+//! Colors as plain values: HSL for deriving, RGB for painting and measuring.
+
+namespace prefs
+
+/// A color as hue, saturation, lightness and alpha, each 0–1.
+@derive(Copy, Eq, Show)
+pub struct Hsla {
+    pub h: f32
+    pub s: f32
+    pub l: f32
+    pub a: f32
+}
+
+/// An sRGB color, each channel 0–1 (gamma-encoded, not linear).
+@derive(Copy, Eq, Show)
+pub struct Rgba {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+}
+
+/// `0xRRGGBBAA`.
+pub fn Rgba.from_hex(hex: u32) -> Rgba {
+    Rgba {
+        r: ((hex >> 24) & 0xff).to_f32() / 255.0,
+        g: ((hex >> 16) & 0xff).to_f32() / 255.0,
+        b: ((hex >> 8) & 0xff).to_f32() / 255.0,
+        a: (hex & 0xff).to_f32() / 255.0,
+    }
+}
+
+/// `0xRRGGBB`, opaque.
+pub fn Rgba.from_rgb_hex(hex: u32) -> Rgba {
+    Rgba.from_hex(((hex & 0xffffff) << 8) | 0xff)
+}
+
+/// The same color with its alpha replaced.
+pub fn Rgba.with_alpha(c: Rgba, a: f32) -> Rgba { Rgba { a, ..c } }
+
+pub fn Rgba.to_hsla(c: Rgba) -> Hsla {
+    let max = c.r.max(c.g.max(c.b))
+    let min = c.r.min(c.g.min(c.b))
+    let delta = max - min
+    let l = (max + min) / 2.0
+    let s: f32 = if l == 0.0 || l == 1.0 {
+        0.0
+    } else if l < 0.5 {
+        delta / (2.0 * l)
+    } else {
+        delta / (2.0 - 2.0 * l)
+    }
+    let h: f32 = if delta == 0.0 {
+        0.0
+    } else if max == c.r {
+        ((c.g - c.b) / delta).rem_euclid(6.0) / 6.0
+    } else if max == c.g {
+        ((c.b - c.r) / delta + 2.0) / 6.0
+    } else {
+        ((c.r - c.g) / delta + 4.0) / 6.0
+    }
+    Hsla { h, s, l, a: c.a }
+}
+
+pub fn Hsla.to_rgb(color: Hsla) -> Rgba {
+    let c = (1.0 - (2.0 * color.l - 1.0).abs()) * color.s
+    let x = c * (1.0 - ((color.h * 6.0) % 2.0 - 1.0).abs())
+    let m = color.l - c / 2.0
+    let cm = c + m
+    let xm = x + m
+    let (r, g, b) = match (color.h * 6.0).to_f64().floor().to_i64() {
+        0 | 6 => (cm, xm, m),
+        1 => (xm, cm, m),
+        2 => (m, cm, xm),
+        3 => (m, xm, cm),
+        4 => (xm, m, cm),
+        _ => (cm, m, xm),
+    }
+    Rgba { r: r.clamp(0.0, 1.0), g: g.clamp(0.0, 1.0), b: b.clamp(0.0, 1.0), a: color.a }
+}
+
+/// The sRGB channels (gamma-encoded) and alpha, each 0–1.
+pub fn Hsla.to_srgb(color: Hsla) -> (f32, f32, f32, f32) {
+    let c = color.to_rgb()
+    (c.r, c.g, c.b, c.a)
+}
+
+/// The same color with its alpha multiplied by `factor` (clamped to 0–1).
+pub fn Hsla.opacity(color: Hsla, factor: f32) -> Hsla {
+    Hsla { a: color.a * factor.clamp(0.0, 1.0), ..color }
+}

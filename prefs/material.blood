@@ -1,0 +1,548 @@
+//! Themes: a window material plus an accent, from which `Palette.derive` makes
+//! every color Margin paints. Colors only: no radius or spacing knobs.
+
+namespace prefs
+
+/// How the window background is made.
+@derive(Copy, Eq, Show)
+pub enum MaterialMode {
+    /// macOS 26 clear glass.
+    Clear
+    /// An opaque background in the material color.
+    Solid
+    /// macOS 26 regular glass (blur before macOS 26). Also what an unknown
+    /// mode (a typo, or one from a newer Margin) reads as.
+    Regular
+}
+
+/// A color as HSL in degrees / percent; `[h, s, l]` in `settings.json`.
+@derive(Copy, Eq, Show)
+pub struct Hsl {
+    pub h: f32
+    pub s: f32
+    pub l: f32
+}
+
+pub fn Hsl.new(h: f32, s: f32, l: f32) -> Hsl { Hsl { h, s, l } }
+
+pub fn Hsl.to_hsla(c: Hsl, alpha: f32) -> Hsla { hsl(c.h, c.s, c.l, alpha) }
+
+pub fn Hsl.from_hsla(c: Hsla) -> Hsl { Hsl { h: c.h * 360.0, s: c.s * 100.0, l: c.l * 100.0 } }
+
+/// `0xRRGGBB`.
+pub fn Hsl.from_rgb(rgb: u32) -> Hsl { Hsl.from_hsla(Rgba.from_rgb_hex(rgb).to_hsla()) }
+
+/// Every channel inside its range (non-finite → 0).
+pub fn Hsl.clamped(c: Hsl) -> Hsl {
+    Hsl { h: clamp_channel(c.h, 360.0), s: clamp_channel(c.s, 100.0), l: clamp_channel(c.l, 100.0) }
+}
+
+priv fn clamp_channel(v: f32, max: f32) -> f32 {
+    if v.is_finite() { v.clamp(0.0, max) } else { 0.0 }
+}
+
+/// HSL in degrees / percent, as the knobs hold it.
+priv fn hsl(hue: f32, saturation: f32, lightness: f32, alpha: f32) -> Hsla {
+    Hsla {
+        h: (hue / 360.0).rem_euclid(1.0),
+        s: saturation / 100.0,
+        l: lightness / 100.0,
+        a: alpha,
+    }
+}
+
+/// `#rrggbb` (lowercase) for a color.
+pub fn format_hex(color: Hsl) -> str {
+    let c = color.clamped().to_hsla(1.0).to_rgb()
+    let out: str = "#"
+    for v in [c.r, c.g, c.b] {
+        out.push_hex_u64((v.clamp(0.0, 1.0) * 255.0).to_f64().round().to_u64(), 2)
+    }
+    out
+}
+
+/// Parses `#rrggbb`, `rrggbb`, `#rgb` or `rgb` (any case, surrounding
+/// spaces ignored).
+pub fn parse_hex(text: str) -> Option<Hsl> {
+    let trimmed: view str = text.trim_view()
+    let digits: view str = if trimmed.starts_with("#") { trimmed[1..] } else { trimmed }
+    if digits.len != 6 && digits.len != 3 { return .None }
+    let value: u32 = 0
+    for i in 0..digits.len {
+        let digit = hex_digit(digits.byte(i))?
+        // A short color repeats each digit: `f0a` is `ff00aa`.
+        value = if digits.len == 3 { (value << 8) | (digit * 0x11) } else { (value << 4) | digit }
+    }
+    .Some(Hsl.from_rgb(value))
+}
+
+priv fn hex_digit(b: u8) -> Option<u32> {
+    match b {
+        c if c >= '0' && c <= '9' => .Some((c - '0').to_u32()),
+        c if c >= 'a' && c <= 'f' => .Some((c - 'a').to_u32() + 10),
+        c if c >= 'A' && c <= 'F' => .Some((c - 'A').to_u32() + 10),
+        _ => .None,
+    }
+}
+
+/// A color a theme sets. The material, accent and results are always set;
+/// the others are optional overrides of what `Palette.derive` works out.
+@derive(Copy, Eq, Show, Hash)
+pub enum ColorRole {
+    Material
+    Text
+    TextDim
+    Accent
+    Result
+    CodeBg
+    CodeText
+    Task
+}
+
+pub const COLOR_ROLES: [ColorRole; 8] = [
+    ColorRole.Material,
+    ColorRole.Text,
+    ColorRole.TextDim,
+    ColorRole.Accent,
+    ColorRole.Result,
+    ColorRole.CodeBg,
+    ColorRole.CodeText,
+    ColorRole.Task,
+]
+
+/// Unset, the color is derived from the material and accent.
+pub fn ColorRole.optional(role: ColorRole) -> bool {
+    match role {
+        .Material | .Accent | .Result => false,
+        .Text | .TextDim | .CodeBg | .CodeText | .Task => true,
+    }
+}
+
+/// A few ready colors (`0xRRGGBB`) offered beside the color picker: Margin's
+/// own first, then macOS system colors and common neutrals.
+pub fn ColorRole.presets(role: ColorRole) -> Vec<u32> {
+    match role {
+        .Material => [0x1c1c1e, 0x1e1e2e, 0x2e3440, 0xf4f6fa, 0xf6f0e3],
+        .Text => [0xe8e8e8, 0xffffff, 0xcdd6f4, 0x1d1d1f, 0x3a3a3c],
+        .TextDim => [0x8a8a8a, 0xa1a1a6, 0x6e6e73, 0x908caa],
+        .Accent => [0x5fd4ae, 0x0a84ff, 0xbf5af2, 0xff375f, 0xff9f0a],
+        .Result => [0x7fd1b9, 0x64d2ff, 0xffd60a, 0xff9f0a, 0xa6e3a1],
+        .CodeBg => [0x282829, 0x313244, 0x3b4252, 0xe5e5ea, 0xece4d4],
+        .CodeText => [0xe8e8e8, 0xcdd6f4, 0xf5c2e7, 0x1d1d1f],
+        .Task => [0x5fd4ae, 0x30d158, 0x0a84ff, 0xff9f0a, 0xff375f],
+    }
+}
+
+/// Name of the default theme, as persisted in `settings.json`.
+pub const DEFAULT_THEME: str = "Margin"
+
+/// A named theme. Built-in themes are read-only; custom ones live in
+/// `settings.json` (`custom_themes`). The field defaults are "Margin": a
+/// near-black veil (#1c1c1e at 50 %) over regular glass, so the blurred desktop
+/// clearly shows through; mint accent #5fd4ae and results #7fd1b9.
+@derive(Eq, Show)
+pub struct ThemeSpec {
+    pub name: str = "Margin"
+    pub mode: MaterialMode = .Regular
+    /// Percent alpha of the color veil over the glass (0–100).
+    pub opacity: f32 = 50.0
+    /// Percent tint of the native glass (0–100).
+    pub tint: f32 = 0.0
+    /// Material color, HSL in degrees / percent.
+    pub hue: f32 = 240.0
+    pub saturation: f32 = 3.45
+    pub lightness: f32 = 11.37
+    /// Accent (caret, checkboxes, selection, active states), HSL.
+    pub accent_hue: f32 = 160.51
+    pub accent_saturation: f32 = 57.64
+    pub accent_lightness: f32 = 60.2
+    /// Math results in the margin, HSL.
+    pub result_hue: f32 = 162.44
+    pub result_saturation: f32 = 47.13
+    pub result_lightness: f32 = 65.88
+    /// Optional overrides; unset, `Palette.derive` works them out. Contrast
+    /// minimums still apply to a set color.
+    pub text: Option<Hsl> = .None
+    pub text_dim: Option<Hsl> = .None
+    pub code_bg: Option<Hsl> = .None
+    pub code_text: Option<Hsl> = .None
+    /// Task checkboxes (the accent when unset).
+    pub task: Option<Hsl> = .None
+}
+
+/// A scalar of a theme's window, for the settings UI.
+@derive(Copy, Eq, Show)
+pub enum Knob {
+    /// Percent alpha of the color veil over the glass.
+    Opacity
+    /// Percent tint of the native glass.
+    Tint
+}
+
+pub fn ThemeSpec.value(spec: ThemeSpec, knob: Knob) -> f32 {
+    match knob {
+        .Opacity => spec.opacity,
+        .Tint => spec.tint,
+    }
+}
+
+/// Sets a knob, clamped to 0–100; a non-finite value is ignored.
+pub fn ThemeSpec.set(mut spec: ThemeSpec, knob: Knob, value: f32) {
+    if !value.is_finite() { return }
+    let v = value.clamp(0.0, 100.0)
+    match knob {
+        .Opacity => { spec.opacity = v },
+        .Tint => { spec.tint = v },
+    }
+}
+
+/// The color set for `role`; `.None` for an unset override.
+pub fn ThemeSpec.color_of(spec: ThemeSpec, role: ColorRole) -> Option<Hsl> {
+    match role {
+        .Material => .Some(Hsl { h: spec.hue, s: spec.saturation, l: spec.lightness }),
+        .Accent => .Some(Hsl { h: spec.accent_hue, s: spec.accent_saturation, l: spec.accent_lightness }),
+        .Result => .Some(Hsl { h: spec.result_hue, s: spec.result_saturation, l: spec.result_lightness }),
+        .Text => spec.text,
+        .TextDim => spec.text_dim,
+        .CodeBg => spec.code_bg,
+        .CodeText => spec.code_text,
+        .Task => spec.task,
+    }
+}
+
+/// Sets the color of `role`, clamped to the HSL ranges.
+pub fn ThemeSpec.set_color(mut spec: ThemeSpec, role: ColorRole, color: Hsl) {
+    let c = color.clamped()
+    match role {
+        .Material => {
+            spec.hue = c.h
+            spec.saturation = c.s
+            spec.lightness = c.l
+        },
+        .Accent => {
+            spec.accent_hue = c.h
+            spec.accent_saturation = c.s
+            spec.accent_lightness = c.l
+        },
+        .Result => {
+            spec.result_hue = c.h
+            spec.result_saturation = c.s
+            spec.result_lightness = c.l
+        },
+        .Text | .TextDim | .CodeBg | .CodeText | .Task => spec.set_override(role, .Some(c)),
+    }
+}
+
+/// Unsets an override so it is derived again; no-op for the material, accent
+/// and results.
+pub fn ThemeSpec.clear_color(mut spec: ThemeSpec, role: ColorRole) {
+    spec.set_override(role, .None)
+}
+
+priv fn ThemeSpec.set_override(mut spec: ThemeSpec, role: ColorRole, color: Option<Hsl>) {
+    match role {
+        .Text => { spec.text = color },
+        .TextDim => { spec.text_dim = color },
+        .CodeBg => { spec.code_bg = color },
+        .CodeText => { spec.code_text = color },
+        .Task => { spec.task = color },
+        .Material | .Accent | .Result => {},
+    }
+}
+
+/// The same theme with every value inside its range (a hand-edited
+/// `settings.json` can hold anything).
+pub fn ThemeSpec.clamped(spec: ThemeSpec) -> ThemeSpec {
+    let out = spec.clone()
+    out.opacity = clamp_channel(spec.opacity, 100.0)
+    out.tint = clamp_channel(spec.tint, 100.0)
+    for role in COLOR_ROLES {
+        if spec.color_of(role) is .Some(color) { out.set_color(role, color) }
+    }
+    out
+}
+
+/// The accent as chosen, before any contrast correction.
+pub fn ThemeSpec.accent(spec: ThemeSpec) -> Hsla {
+    hsl(spec.accent_hue, spec.accent_saturation, spec.accent_lightness, 1.0)
+}
+
+/// The results color as chosen, before any contrast correction.
+pub fn ThemeSpec.result(spec: ThemeSpec) -> Hsla {
+    hsl(spec.result_hue, spec.result_saturation, spec.result_lightness, 1.0)
+}
+
+/// The material color at `alpha` (0–1).
+pub fn ThemeSpec.color(spec: ThemeSpec, alpha: f32) -> Hsla {
+    hsl(spec.hue, spec.saturation, spec.lightness, alpha)
+}
+
+/// The veil painted over the glass: the material color at the background
+/// opacity, opaque in Solid mode.
+pub fn ThemeSpec.background(spec: ThemeSpec) -> Hsla {
+    spec.color(if spec.glass() { spec.opacity / 100.0 } else { 1.0 })
+}
+
+/// The native glass tint, `.None` at zero tint or without glass.
+pub fn ThemeSpec.glass_tint(spec: ThemeSpec) -> Option<Hsla> {
+    if spec.glass() && spec.tint > 0.0 { .Some(spec.color(spec.tint / 100.0)) } else { .None }
+}
+
+pub fn ThemeSpec.glass(spec: ThemeSpec) -> bool { spec.mode != .Solid }
+
+/// One of Margin's own themes, by hand in HSL.
+struct OwnTheme {
+    name: str
+    mode: MaterialMode = .Regular
+    opacity: f32
+    tint: f32 = 0.0
+    material: Hsl
+    accent: Hsl
+    result: Hsl
+    text: Option<Hsl> = .None
+}
+
+const OWN_THEMES: [OwnTheme; 5] = [
+    // Cool daylight glass with a deep green accent.
+    OwnTheme {
+        name: "Daylight",
+        opacity: 62.0,
+        material: Hsl { h: 220.0, s: 14.0, l: 97.0 },
+        accent: Hsl { h: 161.0, s: 78.0, l: 30.0 },
+        result: Hsl { h: 168.0, s: 62.0, l: 27.0 },
+    },
+    // Neutral grey glass, silver accent, amber results.
+    OwnTheme {
+        name: "Graphite",
+        opacity: 80.0,
+        material: Hsl { h: 220.0, s: 6.0, l: 17.0 },
+        accent: Hsl { h: 214.0, s: 14.0, l: 74.0 },
+        result: Hsl { h: 38.0, s: 78.0, l: 68.0 },
+    },
+    // Deep blue glass, a bright system-blue accent.
+    OwnTheme {
+        name: "Midnight",
+        opacity: 80.0,
+        tint: 30.0,
+        material: Hsl { h: 226.0, s: 48.0, l: 12.0 },
+        accent: Hsl { h: 212.0, s: 100.0, l: 68.0 },
+        result: Hsl { h: 188.0, s: 72.0, l: 68.0 },
+    },
+    // Warm opaque paper, terracotta accent, ink-blue results.
+    OwnTheme {
+        name: "Paper",
+        mode: .Solid,
+        opacity: 100.0,
+        material: Hsl { h: 40.0, s: 38.0, l: 94.0 },
+        accent: Hsl { h: 16.0, s: 68.0, l: 44.0 },
+        result: Hsl { h: 208.0, s: 56.0, l: 34.0 },
+    },
+    // Clear glass with a light veil: the desktop shows through.
+    OwnTheme {
+        name: "Clear",
+        mode: .Clear,
+        opacity: 42.0,
+        material: Hsl { h: 240.0, s: 6.0, l: 8.0 },
+        accent: Hsl { h: 186.0, s: 86.0, l: 64.0 },
+        result: Hsl { h: 168.0, s: 64.0, l: 72.0 },
+    },
+]
+
+/// A port of an editor theme from its published hex colors.
+struct PortedTheme {
+    name: str
+    base: u32
+    text: u32
+    subtext: u32
+    code: u32
+    accent: u32
+    result: u32
+    task: Option<u32>
+}
+
+// Over nearly opaque regular glass, so the colors stay the project's.
+const PORTED_THEMES: [PortedTheme; 9] = [
+    PortedTheme {
+        name: "Catppuccin Mocha",
+        base: 0x1e1e2e, text: 0xcdd6f4, subtext: 0xa6adc8, code: 0x313244,
+        accent: 0xcba6f7, result: 0x94e2d5, task: .Some(0xa6e3a1),
+    },
+    PortedTheme {
+        name: "Catppuccin Macchiato",
+        base: 0x24273a, text: 0xcad3f5, subtext: 0xa5adcb, code: 0x363a4f,
+        accent: 0xc6a0f6, result: 0x8bd5ca, task: .Some(0xa6da95),
+    },
+    PortedTheme {
+        name: "Catppuccin Frappé",
+        base: 0x303446, text: 0xc6d0f5, subtext: 0xa5adce, code: 0x414559,
+        accent: 0xca9ee6, result: 0x81c8be, task: .Some(0xa6d189),
+    },
+    PortedTheme {
+        name: "Catppuccin Latte",
+        base: 0xeff1f5, text: 0x4c4f69, subtext: 0x6c6f85, code: 0xccd0da,
+        accent: 0x8839ef, result: 0x179299, task: .Some(0x40a02b),
+    },
+    PortedTheme {
+        name: "Tokyo Night",
+        base: 0x1a1b26, text: 0xc0caf5, subtext: 0xa9b1d6, code: 0x292e42,
+        accent: 0x7aa2f7, result: 0x9ece6a, task: .Some(0x73daca),
+    },
+    PortedTheme {
+        name: "Nord",
+        base: 0x2e3440, text: 0xeceff4, subtext: 0xd8dee9, code: 0x3b4252,
+        accent: 0x88c0d0, result: 0xa3be8c, task: .None,
+    },
+    PortedTheme {
+        name: "Dracula",
+        base: 0x282a36, text: 0xf8f8f2, subtext: 0x6272a4, code: 0x44475a,
+        accent: 0xbd93f9, result: 0x50fa7b, task: .Some(0xff79c6),
+    },
+    PortedTheme {
+        name: "Gruvbox Dark",
+        base: 0x282828, text: 0xebdbb2, subtext: 0xa89984, code: 0x3c3836,
+        accent: 0xfe8019, result: 0x8ec07c, task: .Some(0xb8bb26),
+    },
+    PortedTheme {
+        name: "Rosé Pine",
+        base: 0x191724, text: 0xe0def4, subtext: 0x908caa, code: 0x26233a,
+        accent: 0xc4a7e7, result: 0x9ccfd8, task: .Some(0xebbcba),
+    },
+]
+
+// The blood edition's pair, one per system appearance.
+const BLOOD_THEMES: [OwnTheme; 2] = [
+    // Near-black, warm as a dark room; bone text, arterial red accent, and
+    // results the straw yellow of plasma.
+    OwnTheme {
+        name: "Hemoglobin",
+        opacity: 86.0,
+        tint: 20.0,
+        material: Hsl { h: 356.0, s: 28.0, l: 7.0 },
+        accent: Hsl { h: 354.0, s: 84.0, l: 56.0 },
+        result: Hsl { h: 40.0, s: 62.0, l: 68.0 },
+        text: .Some(Hsl { h: 38.0, s: 34.0, l: 87.0 }),
+    },
+    // Off-white bandage weave; dried-blood text, accent and rust results.
+    OwnTheme {
+        name: "Gauze",
+        mode: .Solid,
+        opacity: 100.0,
+        material: Hsl { h: 38.0, s: 32.0, l: 94.0 },
+        accent: Hsl { h: 358.0, s: 68.0, l: 34.0 },
+        result: Hsl { h: 14.0, s: 62.0, l: 32.0 },
+        text: .Some(Hsl { h: 4.0, s: 34.0, l: 14.0 }),
+    },
+]
+
+priv fn OwnTheme.spec(own: OwnTheme) -> ThemeSpec {
+    let spec = ThemeSpec { name: own.name.clone(), mode: own.mode, opacity: own.opacity, tint: own.tint }
+    spec.set_color(.Material, own.material)
+    spec.set_color(.Accent, own.accent)
+    spec.set_color(.Result, own.result)
+    if own.text is .Some(text) { spec.set_color(.Text, text) }
+    spec
+}
+
+priv fn PortedTheme.spec(port: PortedTheme) -> ThemeSpec {
+    let spec = ThemeSpec { name: port.name.clone(), opacity: 94.0 }
+    spec.set_color(.Material, Hsl.from_rgb(port.base))
+    spec.set_color(.Text, Hsl.from_rgb(port.text))
+    spec.set_color(.TextDim, Hsl.from_rgb(port.subtext))
+    spec.set_color(.CodeBg, Hsl.from_rgb(port.code))
+    spec.set_color(.Accent, Hsl.from_rgb(port.accent))
+    spec.set_color(.Result, Hsl.from_rgb(port.result))
+    if port.task is .Some(task) { spec.set_color(.Task, Hsl.from_rgb(task)) }
+    spec
+}
+
+/// The read-only built-in themes; the first is the default ("Margin").
+/// Names are persisted in `settings.json`: never rename one.
+pub fn builtin_themes() -> Vec<ThemeSpec> {
+    let themes: Vec<ThemeSpec> = [ThemeSpec {}]
+    for own in OWN_THEMES { themes.push(own.spec()) }
+    for port in PORTED_THEMES { themes.push(port.spec()) }
+    for own in BLOOD_THEMES { themes.push(own.spec()) }
+    themes
+}
+
+/// The theme named `name`: a built-in, else a custom one, else the default.
+pub fn find_theme(name: str, custom: [ThemeSpec]) -> ThemeSpec {
+    let builtins = builtin_themes()
+    for theme in builtins {
+        if theme.name == name { return theme.clone() }
+    }
+    for theme in custom {
+        if theme.name == name { return theme.clone() }
+    }
+    ThemeSpec {}
+}
+
+/// The theme as `settings.json` holds it; an unset override is left out.
+pub fn ThemeSpec.to_value(spec: ThemeSpec) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", .Str(spec.name.clone()))
+    o.push("mode", .Str(match spec.mode {
+        .Clear => "Clear",
+        .Solid => "Solid",
+        .Regular => "Regular",
+    }))
+    o.push("opacity", json_number(spec.opacity))
+    o.push("tint", json_number(spec.tint))
+    o.push("hue", json_number(spec.hue))
+    o.push("saturation", json_number(spec.saturation))
+    o.push("lightness", json_number(spec.lightness))
+    o.push("accent_hue", json_number(spec.accent_hue))
+    o.push("accent_saturation", json_number(spec.accent_saturation))
+    o.push("accent_lightness", json_number(spec.accent_lightness))
+    o.push("result_hue", json_number(spec.result_hue))
+    o.push("result_saturation", json_number(spec.result_saturation))
+    o.push("result_lightness", json_number(spec.result_lightness))
+    push_override(mut o, "text", spec.text)
+    push_override(mut o, "text_dim", spec.text_dim)
+    push_override(mut o, "code_bg", spec.code_bg)
+    push_override(mut o, "code_text", spec.code_text)
+    push_override(mut o, "task", spec.task)
+    o.finish()
+}
+
+priv fn push_override(mut o: std.json.ObjectBuilder, key: str, color: Option<Hsl>) {
+    if color is .Some(c) { o.push(key, json_numbers([c.h, c.s, c.l])) }
+}
+
+/// Reads a theme; a missing field takes the default theme's value, and one of
+/// the wrong shape fails the whole theme.
+pub fn ThemeSpec.from_value(value: std.json.Value) -> ThemeSpec fails { BadSetting } {
+    if !value.is_object() { fail BadSetting { why: "expected a theme object" } }
+    let d = ThemeSpec {}
+    ThemeSpec {
+        name: str_field(value, "name", d.name)?,
+        mode: match str_field(value, "mode", "Regular")? {
+            "Clear" => .Clear,
+            "Solid" => .Solid,
+            _ => .Regular,
+        },
+        opacity: f32_field(value, "opacity", d.opacity)?,
+        tint: f32_field(value, "tint", d.tint)?,
+        hue: f32_field(value, "hue", d.hue)?,
+        saturation: f32_field(value, "saturation", d.saturation)?,
+        lightness: f32_field(value, "lightness", d.lightness)?,
+        accent_hue: f32_field(value, "accent_hue", d.accent_hue)?,
+        accent_saturation: f32_field(value, "accent_saturation", d.accent_saturation)?,
+        accent_lightness: f32_field(value, "accent_lightness", d.accent_lightness)?,
+        result_hue: f32_field(value, "result_hue", d.result_hue)?,
+        result_saturation: f32_field(value, "result_saturation", d.result_saturation)?,
+        result_lightness: f32_field(value, "result_lightness", d.result_lightness)?,
+        text: override_field(value, "text")?,
+        text_dim: override_field(value, "text_dim")?,
+        code_bg: override_field(value, "code_bg")?,
+        code_text: override_field(value, "code_text")?,
+        task: override_field(value, "task")?,
+    }
+}
+
+priv fn override_field(value: std.json.Value, key: str) -> Option<Hsl> fails { BadSetting } {
+    let .Some(field) = value.get_view(key) else { return .None }
+    if field.is_null() { return .None }
+    let n = json_f32s(field, 3)?
+    .Some(Hsl { h: n[0], s: n[1], l: n[2] })
+}

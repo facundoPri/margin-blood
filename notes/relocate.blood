@@ -1,0 +1,226 @@
+/// Moving every note from one folder to another (Settings → Notes folder).
+namespace notes
+
+/// One note's id in the old folder and in the new one.
+@derive(Eq, Show)
+pub struct MovedNote {
+    pub from: NoteId
+    pub to: NoteId
+}
+
+/// What `PendingMove.commit` did.
+@derive(Eq, Show)
+pub struct MoveReport {
+    /// Every note moved, in the old folder's order. The ids differ only when the new folder
+    /// already used that id.
+    pub moved: Vec<MovedNote>
+    /// Originals that could not be removed once everything was copied; they are still in the old
+    /// folder (the copies are complete).
+    pub leftovers: Vec<str>
+}
+
+/// The id `old` has in the new folder.
+pub fn MoveReport.new_id(r: MoveReport, old: NoteId) -> Option<NoteId> {
+    for m in r.moved { if m.from == old { return .Some(m.to.clone()) } }
+    .None
+}
+
+/// How many notes got a new id because theirs was taken.
+pub fn MoveReport.renamed(r: MoveReport) -> u64 {
+    let n: u64 = 0
+    for m in r.moved { if m.from != m.to { n += 1 } }
+    n
+}
+
+/// A move whose copies are complete in the new folder while the originals are still in the old
+/// one. `commit` deletes the originals; `undo` removes the copies and restores the new folder's
+/// order and pins, leaving both folders as they were. Linear: one of the two must be called.
+pub linear struct PendingMove {
+    pub from: str
+    pub moved: Vec<MovedNote>
+    pub copies: Copies
+}
+
+/// The files a move created or replaced in the new folder, to undo it.
+pub struct Copies {
+    pub created: Vec<str>
+    pub replaced: Vec<Replaced>
+}
+
+/// A bookkeeping file a move replaced.
+pub struct Replaced {
+    pub path: str
+    /// What it held; `.None` when it was new.
+    pub previous: Option<Vec<u8>>
+}
+
+/// Deletes the originals from the old folder (its trash stays).
+pub fn PendingMove.commit(move p: PendingMove) -> MoveReport needs { std.sys.Fs } {
+    let PendingMove { from, moved, copies: _ } = move p
+    let leftovers: Vec<str> = []
+    for m in moved {
+        remove_file(std.path.join(from, "${m.from.value}$EXTENSION"), mut leftovers)
+        let assets = std.path.join(from, "${m.from.value}$ASSETS_SUFFIX")
+        if is_dir(assets) && (try std.sys.Fs.remove_tree(assets)) is .Err(_) { leftovers.push(assets) }
+    }
+    remove_file(std.path.join(from, ORDER_FILE), mut leftovers)
+    remove_file(std.path.join(from, PINNED_FILE), mut leftovers)
+    MoveReport { moved, leftovers }
+}
+
+/// Removes the copies and puts back the new folder's order and pins. Returns the paths it could
+/// not restore or remove.
+pub fn PendingMove.undo(move p: PendingMove) -> Vec<str> needs { std.sys.Fs } {
+    let PendingMove { from: _, moved: _, copies } = move p
+    roll_back(copies)
+}
+
+/// Removes the file at `path`; one already gone is fine, any other failure adds it to `failed`.
+priv fn remove_file(path: str, mut failed: Vec<str>) needs { std.sys.Fs } {
+    if (try std.sys.Fs.remove(path)) is .Err(e) && !(e.kind is .NotFound) { failed.push(path.clone()) }
+}
+
+/// Copies every note of the folder `from` into the folder `to` (created if missing): the `.md`
+/// files, their `<id>.assets/` folders (symlinks are recreated), the order and the pins. The
+/// originals go only once the returned [[PendingMove]] is committed, so the caller can first make
+/// sure the new folder is usable and remembered.
+///
+/// Nothing in `to` is overwritten: a note whose id is already used there (by a note, an assets
+/// folder or the trash) gets a fresh `<id>-N` id, and its image links follow. The moved notes join
+/// `to`'s order after its own notes; pinned ones stay pinned. Modification times are kept.
+///
+/// On any error the copies made so far are removed, `to` is left as it was and `from` is untouched.
+pub fn move_notes(from: str, to: str) -> PendingMove needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    let old_dir = std.sys.Fs.resolve(from)?
+    // The old folder must exist: `Fs.resolve` accepts a missing last component.
+    let _ = std.sys.Fs.stat(old_dir)?
+    let new_dir = std.sys.Fs.resolve(to)?
+    // The notes are already in that folder.
+    if old_dir == new_dir { fail std.sys.IoError { kind: .Invalid, path: new_dir } }
+    if is_within(new_dir, old_dir) {
+        let skip = if old_dir.ends_with("/") { old_dir.len() } else { old_dir.len() + 1 }
+        let inside: view str = new_dir[skip..]
+        let first: view str = inside[..std.text.find_byte_in(inside, 0, inside.len(), '/')]
+        // The new folder is inside a note's own files.
+        if first == TRASH_DIR || first.ends_with(ASSETS_SUFFIX) { fail std.sys.IoError { kind: .Invalid, path: new_dir } }
+    }
+    let source = Store.open(old_dir)?
+    let dest = Store.open(new_dir)?
+    let listed = source.list()?
+
+    let dest_pins = read_pinned(dest)
+    let dest_order = current_order(dest, dest_pins)?
+    // Pins of notes deleted outside the app would pin a moved note that takes the same id.
+    let pin_count = dest_pins.len()
+    dest_pins.retain { id => has_id(dest_order, id) }
+    let stale_pins = dest_pins.len() != pin_count
+
+    let taken = dest_order.clone()
+    let moved: Vec<MovedNote> = []
+    for meta in listed {
+        let n: u64 = 1
+        let id = meta.id.clone()
+        while has_id(taken, id) || id_in_use(dest, id) {
+            n += 1
+            id = NoteId { value: suffixed(meta.id.value, n) }
+        }
+        taken.push(id.clone())
+        moved.push(MovedNote { from: meta.id.clone(), to: id })
+    }
+
+    let copies = Copies { created: [], replaced: [] }
+    try {
+        for m in moved { copy_note(mut copies, source, dest, m)? }
+        // Pinned ids are a prefix of the order: the new folder's pins, the moved pins, then
+        // everyone else.
+        let pins = dest_pins.clone()
+        for i in 0..listed.len() { if listed[i].pinned { pins.push(moved[i].to.clone()) } }
+        let order = dest_order.clone()
+        for m in moved { order.push(m.to.clone()) }
+        replace_ids(mut copies, dest, ORDER_FILE, pins_first(order, pins))?
+        if pins.len() > dest_pins.len() || stale_pins { replace_ids(mut copies, dest, PINNED_FILE, pins)? }
+    } catch {
+        e => {
+            let _ = roll_back(copies)
+            fail e
+        }
+    }
+    PendingMove { from: old_dir, moved, copies }
+}
+
+/// Copies one note of `source` to `dest` under its new id, with its assets.
+priv fn copy_note(mut c: Copies, source: Store, dest: Store, m: MovedNote) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = note_path(source, m.from)?
+    let modified = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.modified
+    let text = source.load(m.from)?
+    if m.from != m.to { text = rewrite_asset_links(text, m.from, m.to) }
+    let target = note_path(dest, m.to)?
+    let made = false
+    let written = try write_new(target, text, mut made)
+    if made { c.created.push(target.clone()) }
+    written?
+    std.sys.Fs.set_times(target, .Omit, .At { value: modified })?
+
+    let assets = source.assets_dir(m.from)
+    if is_dir(assets) {
+        let copy = dest.assets_dir(m.to)
+        std.sys.Fs.create_dir_mode(copy, 0o777)?
+        c.created.push(copy.clone())
+        copy_tree(assets, copy)?
+    }
+}
+
+/// Atomically replaces the id list `file` of `dest`, remembering what it held.
+priv fn replace_ids(mut c: Copies, dest: Store, file: str, ids: [NoteId]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dest.dir, file)
+    let previous = read_if_found(path)?
+    write_ids(dest, file, ids)?
+    c.replaced.push(Replaced { path, previous })
+}
+
+/// Undoes `c`, newest first; returns the paths that failed.
+priv fn roll_back(c: Copies) -> Vec<str> needs { std.sys.Fs } {
+    let failed: Vec<str> = []
+    for i in 0..c.replaced.len() {
+        let r = c.replaced.view_of()[c.replaced.len() - 1 - i]
+        if r.previous is .Some(bytes) {
+            let dir: view str = std.path.parent_view(r.path) ?? "."
+            if (try atomic_write(dir, r.path, bytes)) is .Err(_) { failed.push(r.path.clone()) }
+        } else {
+            remove_file(r.path, mut failed)
+        }
+    }
+    for i in 0..c.created.len() {
+        let path = c.created.view_of()[c.created.len() - 1 - i]
+        if (try std.sys.Fs.remove_tree(path)) is .Err(_) { failed.push(path.clone()) }
+    }
+    failed
+}
+
+/// Copies the files, folders and symlinks under `from` into the existing folder `to`, never
+/// replacing anything. Symlinks are recreated as they are (same target, relative or not). Anything
+/// else (sockets, pipes, names that aren't UTF-8) fails the copy, since the originals are deleted
+/// afterwards.
+priv fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let listing = std.sys.Fs.list_lossless(from)?
+    if listing.invalid.len() > 0 { fail std.sys.IoError { kind: .Invalid, path: from.clone() } }
+    for entry in listing.entries {
+        let path = std.path.join(from, entry.name)
+        let target = std.path.join(to, entry.name)
+        match entry.kind {
+            .Dir => {
+                std.sys.Fs.create_dir_mode(target, 0o777)?
+                copy_tree(path, target)?
+            }
+            .Symlink => std.sys.Fs.symlink(std.sys.Fs.read_link(path)?, target)?
+            .File => { let _ = std.sys.Fs.copy_file_with(path, target, std.sys.CopyOptions { overwrite: .FailIfExists })? }
+            .Other => fail std.sys.IoError { kind: .Invalid, path }
+        }
+    }
+}
+
+/// `id` names a note, an assets folder or a trashed note here.
+priv fn id_in_use(s: Store, id: NoteId) -> bool needs { std.sys.Fs } {
+    let note = "${id.value}$EXTENSION"
+    exists(std.path.join(s.dir, note)) || exists(s.assets_dir(id)) || exists(std.path.join(std.path.join(s.dir, TRASH_DIR), note))
+}

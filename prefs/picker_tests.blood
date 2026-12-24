@@ -1,0 +1,29 @@
+namespace prefs
+
+priv fn header(title: str) -> Entry { .Header { title: title.clone() } }
+
+/// A list with a header, rows 0 to 3 and a separator in the middle.
+priv fn sample() -> Vec<Entry> { [header("Notes"), .Row(0), .Row(1), .Separator, .Row(2), .Row(3)] }
+
+test "stepping skips headers, separators and disabled rows" {
+    let list = sample()
+    assert step_from(list, .None, true, |_| true) == .Some(1)
+    assert step_from(list, .None, false, |_| true) == .Some(5)
+    assert step_from(list, .Some(2), true, |_| true) == .Some(4)
+    assert step_from(list, .Some(4), false, |_| true) == .Some(2)
+    assert step_from(list, .Some(1), false, |_| true) is .None
+    assert step_from(list, .Some(5), true, |_| true) is .None
+    assert step_from(list, .Some(1), true, |row| row == 3) == .Some(5)
+    assert step_from(list, .None, true, |_| false) is .None
+    assert step_from([], .None, false, |_| true) is .None
+}
+
+test "a changed list keeps the selected row, else the one at its place" {
+    let list = sample()
+    assert reselect(list, .Some(2), .Some(1), |_| true) == .Some(4)
+    // Row 9 is gone: the entry now at its place, else the last.
+    assert reselect(list, .Some(9), .Some(2), |_| true) == .Some(2)
+    assert reselect(list, .Some(9), .Some(6), |_| true) == .Some(5)
+    assert reselect(list, .None, .None, |_| true) == .Some(1)
+    assert reselect([], .Some(1), .Some(1), |_| true) is .None
+}

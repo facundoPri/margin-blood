@@ -1,0 +1,256 @@
+/// Folder move tests, ported one for one from the Rust crate's.
+namespace notes
+
+/// Every path under `dir`, relative and sorted, not entering symlinks.
+priv fn files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    files_into(dir, "", mut out)?
+    out.sort()
+    out
+}
+
+priv fn files_into(dir: str, prefix: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        out.push("$prefix${e.name}")
+        if e.kind is .Dir { files_into(std.path.join(dir, e.name), "$prefix${e.name}/", mut out)? }
+    }
+}
+
+/// A source folder with three notes (b pinned, c with an image); returns their ids.
+priv fn source(dir: str) -> Vec<NoteId> needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    let store = Store.open(dir)?
+    let a = store.create(.None, "# A")?
+    let b = store.create(.Some(a.clone()), "# B")?
+    let c = store.create(.Some(b.clone()), "# C")?
+    let link = store.save_image(c, b"png", "png")?
+    store.save(c, "# C\n![]($link)")?
+    store.set_pinned(b, true)?
+    [a, b, c]
+}
+
+/// The name of the image in note `id`'s assets.
+priv fn image_name(dir: str, id: NoteId) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.list(std.path.join(dir, "${id.value}.assets"))?[0].name.clone()
+}
+
+/// Moves and commits.
+priv fn move_all(from: str, to: str) -> MoveReport needs { std.sys.Fs, std.sys.Clock, FileTimes } fails { std.sys.IoError } {
+    let pending = move_notes(from, to)?
+    PendingMove.commit(move pending)
+}
+
+/// The kind `move_notes` fails with; a move that works is undone.
+priv fn move_failure(from: str, to: str) -> Option<std.sys.IoKind> needs { std.sys.Fs, std.sys.Clock, FileTimes } {
+    try {
+        let pending = move_notes(from, to)?
+        let _ = PendingMove.undo(move pending)
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind)
+    }
+}
+
+test "moves notes assets order and pins then removes the originals" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let from = std.path.join(root, "old")
+        let notes = source(from)?
+        let old_mtime = std.time.Timestamp { ns: std.sys.Clock.wall().ns - 3_600_000_000_000 }
+        std.sys.Fs.set_times(std.path.join(from, "${notes[0].value}.md"), .Omit, .At { value: old_mtime })?
+        let to = std.path.join(root, "new/notes")
+
+        let report = move_all(from, to)?
+        assert report.renamed() == 0
+        assert report.leftovers.is_empty()
+        assert report.moved.len() == 3
+
+        let dest = Store.open(to)?
+        // Pinned first, then the user order.
+        assert ids(dest)? == [notes[1].value.clone(), notes[0].value.clone(), notes[2].value.clone()]
+        assert dest.list()?[0].pinned
+        let c_text = dest.load(notes[2])?
+        assert c_text.contains("](${notes[2].value}.assets/")
+        let line: str = c_text["# C\n".len()..].clone()
+        let .Some(path) = markdown.image_ref(line) else { assert false; return }
+        let relative: str = line[path.start..path.end].clone()
+        let .Some(image) = dest.resolve_asset(relative) else { assert false; return }
+        assert std.sys.Fs.read_text(image)? == "png"
+        // Mtimes survive the move.
+        for m in dest.list()? { if m.id == notes[0] { assert m.modified == old_mtime } }
+
+        // Only the trash-less, note-less folder is left behind.
+        assert files(from)?.is_empty()
+    }
+}
+
+test "colliding ids get new ids and existing files are untouched" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let from = std.path.join(root, "old")
+        let notes = source(from)?
+        let to = std.path.join(root, "new")
+        std.sys.Fs.make_dir_all(to)?
+        let c = notes[2].value.clone()
+        // The new folder already has a note with c's id, and its own order.
+        put(std.path.join(to, "$c.md"), "# Theirs")?
+        put(std.path.join(to, ".order.json"), "[\"$c\"]")?
+
+        let report = move_all(from, to)?
+        assert report.renamed() == 1
+        let .Some(renamed) = report.new_id(notes[2]) else { assert false; return }
+        assert renamed.value == "$c-2"
+
+        let dest = Store.open(to)?
+        assert dest.load(notes[2])? == "# Theirs"
+        // Links follow the new id.
+        assert dest.load(renamed)?.contains("](${renamed.value}.assets/")
+        assert is_dir(dest.assets_dir(renamed))
+        assert !exists(dest.assets_dir(notes[2]))
+        // Moved pins lead; the folder's own notes keep their place before the rest.
+        assert ids(dest)? == [notes[1].value.clone(), c.clone(), notes[0].value.clone(), renamed.value.clone()]
+    }
+}
+
+test "a failed copy rolls back and leaves both folders as they were" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let from = std.path.join(root, "old")
+        let notes = source(from)?
+        let to = std.path.join(root, "new")
+        std.sys.Fs.make_dir_all(to)?
+        put(std.path.join(to, "keep.md"), "# Keep")?
+        put(std.path.join(to, ".order.json"), "[\"keep\"]")?
+        let before_from = files(from)?
+        let before_to = files(to)?
+        let order_before = std.sys.Fs.read_text(std.path.join(to, ".order.json"))?
+
+        // The last note's image cannot be read: the copy fails part-way.
+        provide { DenyFs(image_name(from, notes[2])?) } {
+            assert move_failure(from, to) == .Some(.Denied)
+        }
+
+        assert files(to)? == before_to
+        assert std.sys.Fs.read_text(std.path.join(to, ".order.json"))? == order_before
+        assert files(from)? == before_from
+        assert ids(Store.open(from)?)?.len() == 3
+    }
+}
+
+test "refuses the same folder and folders inside a notes files" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let from = std.path.join(root, "old")
+        let notes = source(from)?
+        let before = files(from)?
+        for to in [from.clone(), "$from/.", "$from/${notes[2].value}.assets", "$from/.trash/x"] {
+            assert move_failure(from, to) == .Some(.Invalid)
+        }
+        // Nothing was created.
+        assert files(from)? == before
+        assert !exists(std.path.join(from, ".trash"))
+    }
+}
+
+test "a pending move keeps the originals until committed and undo restores both" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let from = std.path.join(root, "old")
+        let notes = source(from)?
+        let to = std.path.join(root, "new")
+        std.sys.Fs.make_dir_all(to)?
+        put(std.path.join(to, "keep.md"), "# Keep")?
+        put(std.path.join(to, ".order.json"), "[\"keep\"]")?
+        let before_from = files(from)?
+        let before_to = files(to)?
+        let order_before = std.sys.Fs.read_text(std.path.join(to, ".order.json"))?
+
+        let pending = move_notes(from, to)?
+        let mid_from = try files(from)
+        let mid_ids = try { ids(Store.open(to)?)? }
+        let failed = PendingMove.undo(move pending)
+        assert failed.is_empty()
+        // Originals stay until commit, and the copies were complete.
+        assert mid_from? == before_from
+        assert mid_ids?.len() == 4
+        assert files(to)? == before_to
+        assert std.sys.Fs.read_text(std.path.join(to, ".order.json"))? == order_before
+        assert files(from)? == before_from
+
+        let report = move_all(from, to)?
+        assert report.moved.len() == notes.len()
+        assert ids(Store.open(from)?)?.is_empty()
+    }
+}
+
+test "symlinks in assets are recreated" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let from = std.path.join(root, "old")
+        let notes = source(from)?
+        let folder = "${notes[2].value}.assets"
+        let assets = std.path.join(from, folder)
+        let image = image_name(from, notes[2])?
+        std.sys.Fs.symlink(image, std.path.join(assets, "relative.png"))?
+        let outside = std.path.join(root, "outside.png")
+        put(outside, "elsewhere")?
+        std.sys.Fs.symlink(outside, std.path.join(assets, "absolute.png"))?
+        let to = std.path.join(root, "new")
+
+        let _ = move_all(from, to)?
+
+        let copied = std.path.join(to, folder)
+        assert std.sys.Fs.read_link(std.path.join(copied, "relative.png"))? == image
+        assert std.sys.Fs.read_text(std.path.join(copied, "relative.png"))? == "png"
+        assert std.sys.Fs.read_link(std.path.join(copied, "absolute.png"))? == outside
+        assert std.sys.Fs.read_text(std.path.join(copied, "absolute.png"))? == "elsewhere"
+        assert !exists(assets)
+        // The link's target is not the note's: it stays.
+        assert exists(outside)
+    }
+}
+
+test "stale pins in the new folder do not pin moved notes" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let from = std.path.join(root, "old")
+        let notes = source(from)?
+        let to = std.path.join(root, "new")
+        std.sys.Fs.make_dir_all(to)?
+        // `a` was pinned here, then its file was deleted outside the app.
+        put(std.path.join(to, ".pinned.json"), "[\"${notes[0].value}\"]")?
+
+        let report = move_all(from, to)?
+        assert report.new_id(notes[0]) == .Some(notes[0].clone())
+        // Only b was pinned.
+        assert pinned_titles(Store.open(to)?)? == ["*B", "A", "C"]
+    }
+}
+
+test "a subfolder of the old folder is fine" {
+    provide { std.os.Libc, std.sys.Host, FileTimes.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let from = std.path.join(root, "old")
+        let notes = source(from)?
+        let to = std.path.join(from, "archive")
+        let report = move_all(from, to)?
+        assert report.moved.len() == notes.len()
+        assert ids(Store.open(to)?)?.len() == 3
+        assert ids(Store.open(from)?)?.is_empty()
+    }
+}

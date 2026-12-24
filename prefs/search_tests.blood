@@ -1,0 +1,37 @@
+namespace prefs
+
+const TITLES: [str; 17] = [
+    "New Note", "Duplicate Note", "Pin Note", "Browse Notes", "Settings", "Format…",
+    "Hide Formatting Bar", "Enable Fit to Content", "Zoom In", "Zoom Out", "Actual Size",
+    "Delete Note", "Previous Note", "Next Note", "Open settings.json", "Hide Margin", "Quit Margin",
+]
+
+/// The hits as `index:score` pairs.
+priv fn ranked(query: str) -> str {
+    let parts: Vec<str> = []
+    for hit in search_titles(query, TITLES) { parts.push("${hit.index}:${hit.score}") }
+    std.text.join(parts, " ")
+}
+
+// Recorded from the Rust edition's scorer: order and scores must agree.
+test "titles rank as in the Rust edition" {
+    assert ranked("note") == "0:249 2:249 13:247 3:244 11:244 12:241 1:240 7:94"
+    assert ranked("n") == "0:169 13:169 2:51 3:46 11:46 12:43 1:42 7:37 14:34 4:31 8:30 15:24 16:24 6:19"
+    assert ranked("in") == "8:115 2:103 4:99 14:91 15:91 16:91 6:87 12:51 1:49 7:22"
+    assert ranked("set") == "4:301 14:181 3:85"
+    assert ranked("e t") == "7:109 4:73 13:71 11:70 0:67 14:64 10:60 2:58 6:58 12:58 3:56 1:55"
+    assert ranked("fo") == "5:235 6:115 7:46"
+    assert ranked("to") == "7:106 13:37 11:34 1:30 14:22"
+    assert ranked("s") == "4:169 14:49 10:46 3:33 12:28"
+    assert ranked("nn") == "0:88 13:87 2:58 14:31 7:22"
+    assert ranked("ma") == "15:115 16:115 5:100 6:93"
+    assert ranked("form bar") == "6:413"
+    assert ranked("oo") == "8:103 9:103 14:52 3:34 12:31 7:24"
+}
+
+test "a blank query keeps every title in order" {
+    let hits = search_titles("  ", TITLES)
+    assert hits.len() == 17
+    for i in 0..hits.len() { assert hits[i].index == i }
+    assert ranked("xyzzy") == ""
+}

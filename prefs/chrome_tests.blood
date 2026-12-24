@@ -1,0 +1,36 @@
+namespace prefs
+
+test "the chrome follows the pointer at once" {
+    let inputs = ChromeInputs {}
+    assert !inputs.visible()
+    inputs.pointer_inside = true
+    assert inputs.visible()
+    inputs.pointer_inside = false
+    assert !inputs.visible()
+}
+
+test "a popup, focus or drag holds the chrome with the pointer outside" {
+    assert ChromeInputs { popup_open: true }.visible()
+    assert ChromeInputs { chrome_focused: true }.visible()
+    assert ChromeInputs { dragging: true }.visible()
+}
+
+test "AppKit is asked only while the pointer alone shows the chrome" {
+    assert ChromeInputs { pointer_inside: true }.checks_pointer()
+    assert ChromeInputs { pointer_inside: true, chrome_focused: true }.checks_pointer()
+    assert !ChromeInputs {}.checks_pointer()
+    assert !ChromeInputs { pointer_inside: true, popup_open: true }.checks_pointer()
+    assert !ChromeInputs { pointer_inside: true, dragging: true }.checks_pointer()
+}
+
+test "a missed exit hides the chrome on the next check" {
+    let inputs = ChromeInputs { pointer_inside: true }
+    // No exit event came; AppKit has the pointer outside.
+    inputs.pointer_inside = pointer_inside_after_check(inputs.pointer_inside, .Some(false))
+    assert !inputs.visible()
+    // Still inside, or unknown: unchanged.
+    assert pointer_inside_after_check(true, .Some(true))
+    assert pointer_inside_after_check(true, .None)
+    // A check never shows it: entry comes from mouse moves.
+    assert !pointer_inside_after_check(false, .Some(true))
+}

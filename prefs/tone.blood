@@ -1,0 +1,356 @@
+//! One tone for the whole window, derived from a theme: light or dark follows
+//! the surface the material produces, neutrals carry a trace of the material
+//! hue, and text, results and the accent are pushed away from that surface
+//! until they meet their contrast minimums.
+//!
+//! The surface is an estimate: the material veil composed over a nominal
+//! glass color. AppKit composes the real desktop behind the glass, which the
+//! app cannot read, so contrast is guaranteed against this estimate only.
+
+namespace prefs
+
+/// Contrast minimums against the estimated surface (WCAG ratios).
+pub const MIN_TEXT: f32 = 7.0
+pub const MIN_DIM: f32 = 4.5
+pub const MIN_RESULT: f32 = 4.5
+/// The accent also colors links and inline text, so it is held to text AA.
+pub const MIN_ACCENT: f32 = 4.5
+/// Icons and placeholders (non-text UI, WCAG 1.4.11).
+pub const MIN_ICON: f32 = 3.0
+/// Markdown markers and disabled labels: deliberately quiet, never lost.
+pub const MIN_QUIET: f32 = 2.2
+
+/// Every color Margin paints. A plain value: whoever paints holds the active one.
+@derive(Eq, Show)
+pub struct Palette {
+    /// Light text on a dark surface.
+    pub dark: bool
+    /// Estimated opaque color behind the text.
+    pub surface_estimate: Rgba
+    pub text: Rgba
+    pub text_dim: Rgba
+    /// The word count on the formatting pill: `text_dim`, darkened or
+    /// lightened until it meets [[MIN_DIM]] on the pill's translucent fill.
+    pub pill_meta: Rgba
+    pub text_disabled: Rgba
+    pub marker: Rgba
+    pub accent: Rgba
+    /// Task checkboxes: the accent unless the theme sets a task color.
+    pub checkbox: Rgba
+    pub checkbox_stroke: Rgba
+    pub check_mark: Rgba
+    pub bullet: Rgba
+    pub accent_wash: Rgba
+    pub selection: Rgba
+    pub result: Rgba
+    pub code_bg: Rgba
+    /// Text inside fenced code blocks and inline code.
+    pub code_text: Rgba
+    /// The pill behind inline code.
+    pub inline_code_bg: Rgba
+    /// Outline of code blocks.
+    pub code_border: Rgba
+    pub border: Rgba
+    pub hairline: Rgba
+    pub hover: Rgba
+    pub pressed: Rgba
+    pub surface: Rgba
+    pub window_tint: Rgba
+    pub format_icon: Rgba
+    pub title_rest: Rgba
+    pub title_hover: Rgba
+    pub title_icon: Rgba
+    /// Translucent over glass (the window shows through), opaque in Solid.
+    pub popover_bg: Rgba
+    /// Panels that hold many controls (Settings): the popover color, denser
+    /// over glass, opaque in Solid.
+    pub sheet_bg: Rgba
+    pub popover_border: Rgba
+    pub popover_placeholder: Rgba
+    pub popover_shadow: Rgba
+}
+
+/// A value for a dark surface and one for a light surface: the lightness of a
+/// neutral, a step from the surface, or the alpha of a wash.
+@derive(Copy)
+struct InkLevel {
+    dark: f32
+    light: f32
+}
+
+priv fn InkLevel.pick(level: InkLevel, dark: bool) -> f32 { if dark { level.dark } else { level.light } }
+
+// Dark values are Margin's v0.2 tokens (text #e8e8e8, dim #8a8a8a, …).
+const TEXT: InkLevel = InkLevel { dark: 0.910, light: 0.12 }
+const TEXT_DIM: InkLevel = InkLevel { dark: 0.541, light: 0.42 }
+const TEXT_DISABLED: InkLevel = InkLevel { dark: 0.376, light: 0.62 }
+const MARKER: InkLevel = InkLevel { dark: 0.361, light: 0.64 }
+const PLACEHOLDER: InkLevel = InkLevel { dark: 0.476, light: 0.50 }
+const FORMAT_ICON_INK: InkLevel = InkLevel { dark: 0.604, light: 0.40 }
+const TITLE_ICON_INK: InkLevel = InkLevel { dark: 0.773, light: 0.30 }
+
+// Opaque fills: code chips and rules step away from the surface, menus and
+// popovers sit above it (relative on dark, absolute on light).
+const CODE_BG: InkLevel = InkLevel { dark: 0.032, light: -0.045 }
+const BORDER: InkLevel = InkLevel { dark: 0.048, light: -0.13 }
+const MENU: InkLevel = InkLevel { dark: 0.0047, light: 0.985 }
+const POPOVER: InkLevel = InkLevel { dark: 0.036, light: 0.975 }
+/// Alpha of popovers over glass: the material shows through, text holds.
+const POPOVER_GLASS_ALPHA: f32 = 0.8
+/// Alpha of the Settings panel over its glass: the blur still shows, but
+/// rows of small controls read as on a sheet.
+const SHEET_GLASS_ALPHA: f32 = 0.9
+/// A set code background's outline: this far from its lightness.
+const CODE_BORDER_STEP: f32 = 0.06
+
+// Alphas of washes of the "over" color (white on dark, ink on light).
+const HAIRLINE: InkLevel = InkLevel { dark: 0.063, light: 0.09 }
+const HOVER: InkLevel = InkLevel { dark: 0.07, light: 0.06 }
+const PRESSED: InkLevel = InkLevel { dark: 0.12, light: 0.10 }
+const POPOVER_BORDER: InkLevel = InkLevel { dark: 0.10, light: 0.12 }
+const TITLE_REST: InkLevel = InkLevel { dark: 0.28, light: 0.40 }
+const TITLE_HOVER: InkLevel = InkLevel { dark: 0.55, light: 0.66 }
+const SHADOW: InkLevel = InkLevel { dark: 0.40, light: 0.18 }
+
+// Alphas of the accent's derived roles (open box, bullet, wash, selection).
+const CHECKBOX_STROKE_ALPHA: f32 = 140.0 / 255.0
+const BULLET_ALPHA: f32 = 128.0 / 255.0
+const ACCENT_WASH_ALPHA: f32 = 31.0 / 255.0
+const SELECTION_ALPHA: f32 = 61.0 / 255.0
+
+const WHITE: Hsla = Hsla { h: 0.0, s: 0.0, l: 1.0, a: 1.0 }
+const BLACK: Hsla = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 1.0 }
+
+/// What every neutral of a palette is made from.
+@derive(Copy)
+struct Tone {
+    dark: bool
+    /// The material hue (0–1) and the trace of its saturation neutrals carry.
+    hue: f32
+    chroma: f32
+    surface: Hsla
+}
+
+priv fn Tone.neutral(tone: Tone, l: f32) -> Hsla { Hsla { h: tone.hue, s: tone.chroma, l, a: 1.0 } }
+
+priv fn Tone.level(tone: Tone, level: InkLevel, target: f32) -> Hsla {
+    reach(tone.neutral(level.pick(tone.dark)), tone.surface, target, tone.dark)
+}
+
+/// A neutral `step` away from the surface.
+priv fn Tone.step(tone: Tone, step: InkLevel) -> Hsla {
+    tone.neutral((tone.surface.l + step.pick(tone.dark)).clamp(0.0, 1.0))
+}
+
+/// A fill above the surface: a step up on dark, its own lightness on light.
+priv fn Tone.raised(tone: Tone, level: InkLevel) -> Hsla {
+    tone.neutral(if tone.dark { (tone.surface.l + level.dark).min(1.0) } else { level.light })
+}
+
+priv fn Tone.wash(tone: Tone, wash: InkLevel) -> Hsla {
+    let color: Hsla = if tone.dark {
+        Hsla { h: tone.hue, s: tone.chroma, l: 1.0, a: 1.0 }
+    } else {
+        Hsla { h: tone.hue, s: tone.chroma.max(0.1), l: 0.10, a: 1.0 }
+    }
+    color.opacity(wash.pick(tone.dark))
+}
+
+/// The most contrast text can reach on the surface of a side (dark or light
+/// glass): white ink at best when light, black when not.
+priv fn reachable(spec: ThemeSpec, side: bool, light_ink: bool) -> f32 {
+    contrast(if light_ink { WHITE } else { BLACK }, estimate_surface(spec, side))
+}
+
+/// Light ink when white can beat black on this side's surface.
+priv fn wants_dark(spec: ThemeSpec, side: bool) -> bool {
+    reachable(spec, side, true) > reachable(spec, side, false)
+}
+
+/// Whether the window takes light text. The material's own side flips only
+/// when the surface still prefers the other ink once the glass itself has
+/// flipped; when neither side agrees with itself, the side whose ink reaches
+/// more contrast wins (the material's own on a tie).
+priv fn is_dark(spec: ThemeSpec) -> bool {
+    let natural = spec.lightness < 50.0
+    if wants_dark(spec, natural) == natural { return natural }
+    let flips = wants_dark(spec, !natural) != natural
+        || reachable(spec, !natural, !natural) > reachable(spec, natural, natural)
+    if flips { !natural } else { natural }
+}
+
+priv fn ThemeSpec.set_role(spec: ThemeSpec, role: ColorRole) -> Option<Hsla> {
+    if spec.color_of(role) is .Some(c) { .Some(c.to_hsla(1.0)) } else { .None }
+}
+
+pub fn Palette.derive(theme: ThemeSpec) -> Palette {
+    let spec = theme.clamped()
+    let dark = is_dark(spec)
+    let surface = estimate_surface(spec, dark)
+    let tone = Tone {
+        dark,
+        hue: spec.hue / 360.0,
+        chroma: (spec.saturation / 100.0 * 0.4).min(0.2),
+        surface,
+    }
+
+    let popover_color = tone.raised(POPOVER)
+    let popover_bg = popover_color.opacity(if spec.glass() { POPOVER_GLASS_ALPHA } else { 1.0 })
+    let sheet_bg = popover_color.opacity(if spec.glass() { SHEET_GLASS_ALPHA } else { 1.0 })
+    // What popover text sits on: the translucent fill over the surface.
+    let popover_under = over(popover_bg, surface.to_rgb()).to_hsla()
+    let accent = reach(spec.accent(), surface, MIN_ACCENT, dark)
+    let result = reach(spec.result(), surface, MIN_RESULT, dark)
+    let menu = tone.raised(MENU)
+
+    // A set text color keeps its hue but still meets the minimums everywhere
+    // text sits: the window, popovers (a selected row too) and menus.
+    let text = tone.level(TEXT, MIN_TEXT)
+    if spec.set_role(.Text) is .Some(chosen) {
+        let selected_row = over(accent.opacity(ACCENT_WASH_ALPHA), popover_under.to_rgb()).to_hsla()
+        text = chosen
+        for under in [surface, popover_under, selected_row, menu] {
+            text = reach(text, under, MIN_TEXT, dark)
+        }
+    }
+    let text_dim: Hsla = if spec.set_role(.TextDim) is .Some(dim) {
+        reach(dim, surface, MIN_DIM, dark)
+    } else {
+        tone.level(TEXT_DIM, MIN_DIM)
+    }
+    let task: Hsla = if spec.set_role(.Task) is .Some(task) {
+        reach(task, surface, MIN_ICON, dark)
+    } else {
+        accent
+    }
+
+    // Code: a set background is the block and the inline pill; its text and
+    // outline are measured against it.
+    let code_ink = spec.set_role(.CodeText)
+    let code_bg = tone.step(CODE_BG)
+    let inline_code_bg = tone.wash(PRESSED)
+    let code_border = tone.wash(HAIRLINE)
+    let code_text = text
+    if spec.set_role(.CodeBg) is .Some(bg) {
+        code_bg = bg
+        inline_code_bg = bg
+        code_border = shift(bg, if dark { CODE_BORDER_STEP } else { -CODE_BORDER_STEP })
+        code_text = reach(code_ink ?? text, bg, MIN_TEXT, dark)
+    } else if code_ink is .Some(ink) {
+        code_text = reach(ink, code_bg, MIN_TEXT, dark)
+    }
+
+    // Task-tinted dark ink on the checked box (Margin's identity) when it
+    // holds 3:1 on the half-transparent fill; else the better of it and white.
+    let fill = over(task.opacity(CHECKED_OPACITY), surface.to_rgb()).to_hsla()
+    let ink = Hsla { h: task.h, s: task.s.min(0.49), l: 0.10, a: 1.0 }
+    let check_mark = if contrast(ink, fill) >= contrast(WHITE, fill).min(3.0) { ink } else { WHITE }
+
+    Palette {
+        dark,
+        surface_estimate: surface.to_rgb(),
+        text: text.to_rgb(),
+        text_dim: text_dim.to_rgb(),
+        pill_meta: reach(text_dim, popover_under, MIN_DIM, dark).to_rgb(),
+        text_disabled: tone.level(TEXT_DISABLED, MIN_QUIET).to_rgb(),
+        marker: tone.level(MARKER, MIN_QUIET).to_rgb(),
+        accent: accent.to_rgb(),
+        checkbox: task.to_rgb(),
+        checkbox_stroke: task.opacity(CHECKBOX_STROKE_ALPHA).to_rgb(),
+        check_mark: check_mark.to_rgb(),
+        bullet: accent.opacity(BULLET_ALPHA).to_rgb(),
+        accent_wash: accent.opacity(ACCENT_WASH_ALPHA).to_rgb(),
+        selection: accent.opacity(SELECTION_ALPHA).to_rgb(),
+        result: result.to_rgb(),
+        code_bg: code_bg.to_rgb(),
+        code_text: code_text.to_rgb(),
+        inline_code_bg: inline_code_bg.to_rgb(),
+        code_border: code_border.to_rgb(),
+        border: tone.step(BORDER).to_rgb(),
+        hairline: tone.wash(HAIRLINE).to_rgb(),
+        hover: tone.wash(HOVER).to_rgb(),
+        pressed: tone.wash(PRESSED).to_rgb(),
+        surface: menu.to_rgb(),
+        window_tint: spec.background().to_rgb(),
+        format_icon: tone.level(FORMAT_ICON_INK, MIN_ICON).to_rgb(),
+        title_rest: tone.wash(TITLE_REST).to_rgb(),
+        title_hover: tone.wash(TITLE_HOVER).to_rgb(),
+        title_icon: tone.level(TITLE_ICON_INK, MIN_ICON).to_rgb(),
+        popover_bg: popover_bg.to_rgb(),
+        sheet_bg: sheet_bg.to_rgb(),
+        popover_border: tone.wash(POPOVER_BORDER).to_rgb(),
+        popover_placeholder:
+            reach(tone.neutral(PLACEHOLDER.pick(dark)), popover_under, MIN_ICON, dark).to_rgb(),
+        popover_shadow: Hsla { a: SHADOW.pick(dark), ..BLACK }.to_rgb(),
+    }
+}
+
+/// The color the theme editor shows for `role`: the one set, else the one
+/// derived (so the color panel starts from what the window paints).
+pub fn shown_color(spec: ThemeSpec, role: ColorRole) -> Hsl {
+    if spec.color_of(role) is .Some(color) { return color }
+    let p = Palette.derive(spec)
+    let c: Rgba = match role {
+        .Text => p.text,
+        .TextDim => p.text_dim,
+        .CodeBg => p.code_bg,
+        .CodeText => p.code_text,
+        .Task | .Material | .Accent | .Result => p.checkbox,
+    }
+    Hsl.from_hsla(c.with_alpha(1.0).to_hsla())
+}
+
+/// The veil over a nominal glass for this side (light or dark), or the
+/// material itself when opaque.
+pub fn estimate_surface(spec: ThemeSpec, dark: bool) -> Hsla {
+    let glass: InkLevel = match spec.mode {
+        .Solid => return spec.color(1.0),
+        .Regular => InkLevel { dark: 0.14, light: 0.84 },
+        .Clear => InkLevel { dark: 0.10, light: 0.76 },
+    }
+    let nominal = Hsla { h: (spec.hue / 360.0).clamp(0.0, 1.0), s: 0.06, l: glass.pick(dark), a: 1.0 }
+    // The native tint is shader-mixed, not a plain overlay; half-weight.
+    let tinted = over(spec.color(spec.tint / 200.0), nominal.to_rgb())
+    over(spec.background(), tinted).to_hsla()
+}
+
+/// Moves lightness away from the surface until the contrast target is met.
+priv fn reach(color: Hsla, surface: Hsla, target: f32, lighter: bool) -> Hsla {
+    let out = color
+    for _ in 0..50 {
+        if contrast(out, surface) >= target { break }
+        out = shift(out, if lighter { 0.02 } else { -0.02 })
+    }
+    out
+}
+
+priv fn shift(color: Hsla, by: f32) -> Hsla { Hsla { l: (color.l + by).clamp(0.0, 1.0), ..color } }
+
+/// `top` composed over an opaque `bottom`.
+pub fn over(top: Hsla, bottom: Rgba) -> Rgba {
+    let t = top.to_rgb()
+    let rest = 1.0 - t.a
+    Rgba {
+        r: t.r * t.a + bottom.r * rest,
+        g: t.g * t.a + bottom.g * rest,
+        b: t.b * t.a + bottom.b * rest,
+        a: 1.0,
+    }
+}
+
+/// WCAG relative luminance of an opaque sRGB color.
+pub fn luminance(color: Hsla) -> f32 {
+    let c = color.to_rgb()
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
+priv fn linear(v: f32) -> f32 {
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).to_f64().pow(2.4).to_f32() }
+}
+
+/// WCAG contrast ratio between two opaque colors.
+pub fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let la = luminance(a)
+    let lb = luminance(b)
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}

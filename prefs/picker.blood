@@ -1,0 +1,81 @@
+//! The lists of the ⌘K and ⌘P panels: their entries, moving the selection and
+//! how tall the panel is.
+
+namespace prefs
+
+/// One line of the list.
+@derive(Eq, Show)
+pub enum Entry {
+    /// A section title ("Pinned", "Notes"), drawn as small capitals.
+    Header { title: str }
+    /// A hairline between groups.
+    Separator
+    /// A selectable row; the list's own row index.
+    Row { row: u64 }
+}
+
+/// Where `row` is listed.
+pub fn entry_of(entries: [Entry], row: u64) -> Option<u64> {
+    for i in 0..entries.len {
+        if row_at(entries, i) == .Some(row) { return .Some(i) }
+    }
+    .None
+}
+
+/// The row listed at `at`; `.None` for a header, a separator or past the end.
+pub fn row_at(entries: [Entry], at: u64) -> Option<u64> {
+    if at >= entries.len { return .None }
+    if entries[at] is .Row { row } { .Some(row) } else { .None }
+}
+
+/// The next selectable entry after `from` (before it, going back); `.None`
+/// starts from the respective end. `enabled` says which rows can be selected.
+pub fn step_from(entries: [Entry], from: Option<u64>, forward: bool, enabled: |u64| -> bool) -> Option<u64> {
+    // How many entries were passed over, counted from the end we start at.
+    let passed: u64 = match from {
+        .Some(at) => if forward { at + 1 } else { entries.len - std.num.min(at, entries.len) },
+        .None => 0,
+    }
+    while passed < entries.len {
+        let at = if forward { passed } else { entries.len - 1 - passed }
+        if row_at(entries, at) is .Some(row) {
+            if enabled(row) { return .Some(at) }
+        }
+        passed += 1
+    }
+    .None
+}
+
+/// The selection once the list changed: `row` when it is still listed, else the
+/// entry now at its place (`at`), else the last one.
+pub fn reselect(entries: [Entry], row: Option<u64>, at: Option<u64>, enabled: |u64| -> bool) -> Option<u64> {
+    if row is .Some(kept) && enabled(kept) {
+        if entry_of(entries, kept) is .Some(i) { return .Some(i) }
+    }
+    let place = std.num.min(at ?? 0, entries.len)
+    let before: Option<u64> = if place > 0 { .Some(place - 1) } else { .None }
+    if step_from(entries, before, true, enabled) is .Some(i) { return .Some(i) }
+    step_from(entries, .None, false, enabled)
+}
+
+/// The "no matches" line under the field.
+const EMPTY_HEIGHT: f32 = POPOVER_ROW_HEIGHT * 2.0
+/// A separator's hairline with its margins.
+const SEPARATOR_HEIGHT: f32 = 1.0 + POPOVER_ROW_INSET
+
+/// The height a panel's content takes: the field, then the list's `entries`
+/// (rows `row_height` tall) with its padding, or the "no matches" line when
+/// there are none. The popup sized to it shows everything with no blank space
+/// and no scrolling.
+pub fn content_height(entries: [Entry], row_height: f32) -> f32 {
+    if entries.len == 0 { return POPOVER_FIELD_HEIGHT + EMPTY_HEIGHT }
+    let height = POPOVER_FIELD_HEIGHT + 2.0 * POPOVER_ROW_INSET
+    for entry in entries {
+        height += match entry {
+            .Header { .. } => POPOVER_HEADER_HEIGHT,
+            .Separator => SEPARATOR_HEIGHT,
+            .Row { .. } => row_height,
+        }
+    }
+    height
+}

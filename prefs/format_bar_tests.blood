@@ -1,0 +1,47 @@
+namespace prefs
+
+test "the words label counts words, not markers" {
+    assert words_label("") == "0 words"
+    assert words_label("  one  ") == "1 word"
+    assert words_label("- [ ] buy milk\n\n## Two") == "3 words"
+    assert words_label("[x] — -- ##") == "0 words"
+    assert words_label("héllo 世界") == "2 words"
+}
+
+test "the word count gives way to the buttons in a narrow window" {
+    let narrowest = MIN_WINDOW_SIZE.0
+    assert !shows_word_count(false, narrowest)
+    assert !shows_word_count(false, WORD_COUNT_MIN_WINDOW_WIDTH - 1.0)
+    assert shows_word_count(false, WORD_COUNT_MIN_WINDOW_WIDTH)
+    // The collapsed pill is short enough for it at any width.
+    assert shows_word_count(true, narrowest)
+}
+
+test "a menu is as tall as its rows, and lights the caret's format" {
+    assert Menu.Heading.size() == (200.0, 120.0)
+    assert Menu.List.size() == (200.0, 92.0)
+    let state = FormatState { heading: .Some(2), list: .Some(.Task) }
+    let lit: Vec<str> = []
+    for menu in [Menu.Heading, Menu.Style, Menu.List] {
+        for command in menu.commands() {
+            if command.active(state) { lit.push(command.label.clone()) }
+        }
+    }
+    assert lit == ["Heading 2", "Task List"]
+    assert Menu.Heading.commands()[3].active(FormatState {})
+}
+
+test "a menu shows the shortcut its action is bound to" {
+    for menu in [Menu.Heading, Menu.Style, Menu.List] {
+        for command in menu.commands() {
+            assert_that(shortcut_label(keystroke_of(command.action)) == command.keys, command.label)
+        }
+    }
+}
+
+priv fn keystroke_of(action: Action) -> str {
+    for spec in ACTIONS {
+        if spec.command == .Run(action) { return spec.keystroke.clone() ?? "" }
+    }
+    ""
+}

@@ -1,0 +1,45 @@
+namespace margin
+
+@derive(Copy)
+struct Msg {}
+
+pub fn main() needs { std.os.Libc } {
+    provide { std.sys.Host, ui.WindowHost } { demo() }
+}
+
+fn demo() needs { ui.WindowHost, std.sys.Stdio } {
+    let r = ui.app.Runner.open_headless<u32, Msg>()
+    defer r.close()
+    let paper = Paper {}
+    let n: u64 = 0
+    while r.next(
+        mut paper,
+        { p, mut sh =>
+            sh.window_with(1, "demo", ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size.new(480.0, 300.0) } })
+            sh.frame()
+        },
+        { _id, p, mut v => p.show(mut v, 12.0) },
+        { mut p, move _m, mut _c => },
+    ) {
+        let ink = ui.Color.srgb(230, 230, 230, 1.0)
+        paper.begin(480.0, 300.0)
+        paper.fill(ui.Rect.new(0.0, 0.0, 480.0, 300.0), ui.Color.srgb(26, 26, 28, 1.0), 12.0)
+        paper.text(ui.Rect.new(20.0, 10.0, 300.0, 24.0), "Hello, margin blood ÁÉ $n", 15.0, ink)
+        paper.text(ui.Rect.new(20.0, 34.0, 440.0, 24.0), "right 1,234.50", 15.0, ink, FACE_DIGITS, .Right)
+        for i in 0..prefs.ICONS.len {
+            paper.icon(prefs.ICONS[i], 20.0 + (i % 14).to_f32() * 32.0, 70.0 + (i / 14).to_f32() * 32.0, 16.0, ink)
+        }
+        paper.plane()
+        paper.shadow(ui.Rect.new(300.0, 210.0, 120.0, 50.0), 10.0, ui.Color.srgb(0, 0, 0, 1.0), 16.0, 4.0)
+        paper.frame(ui.Rect.new(300.0, 210.0, 120.0, 50.0), ui.Color.srgb(80, 12, 15, 1.0), ui.Color.srgb(200, 50, 50, 1.0), 10.0)
+        paper.plane(.Some(ui.Rect.new(20.0, 210.0, 100.0, 30.0)))
+        paper.text(ui.Rect.new(20.0, 220.0, 440.0, 24.0), "clipped text here runs long", 15.0, ink, FACE_BOLD)
+        n += 1
+        std.sys.Stdio.eprintln("turn $n handle ${r.window_handle(1)}")
+        if n == 20 {
+            std.sys.Stdio.eprintln("shot ${ui.WindowHost.screenshot(r.window_handle(1), std.bytes.of_str("/tmp/claude-0/s/931083741445/scratchpad/demo.png"))}")
+        }
+        if n > 24 { r.request_quit() }
+        r.invalidate(1)
+    }
+}

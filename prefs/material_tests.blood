@@ -1,0 +1,163 @@
+namespace prefs
+
+test "knobs and colors clamp to their range" {
+    let spec = ThemeSpec {}
+    for knob in [Knob.Opacity, Knob.Tint] {
+        spec.set(knob, 30.0)
+        assert_that(spec.value(knob) == 30.0, "$knob")
+        spec.set(knob, 150.0)
+        assert_that(spec.value(knob) == 100.0, "$knob clamps high")
+        spec.set(knob, 0.0 / 0.0)
+        assert_that(spec.value(knob) == 100.0, "$knob ignores NaN")
+    }
+    for role in COLOR_ROLES {
+        spec.set_color(role, Hsl.new(400.0, -3.0, 50.0))
+        assert_that(spec.color_of(role) == .Some(Hsl.new(360.0, 0.0, 50.0)), "$role")
+    }
+    spec.clear_color(.Text)
+    spec.clear_color(.Accent)
+    assert spec.color_of(.Text) is .None
+    assert_that(spec.color_of(.Accent) is .Some(_), "always set")
+}
+
+test "every preset is a distinct color that round-trips its hex" {
+    for role in COLOR_ROLES {
+        let presets = role.presets()
+        assert_that(presets.len() >= 3 && presets.len() <= 6, "$role")
+        let seen: Vec<str> = []
+        for rgb in presets {
+            let expected: str = "#"
+            expected.push_hex_u64(rgb.to_u64(), 6)
+            let hex = format_hex(Hsl.from_rgb(rgb))
+            assert hex == expected
+            assert_that(!seen.contains(hex), "$role repeats $hex")
+            seen.push(hex)
+        }
+    }
+}
+
+test "clamped repairs hand-edited values" {
+    let spec = ThemeSpec {
+        opacity: 400.0,
+        hue: 1.0 / 0.0,
+        lightness: -3.0,
+        text: .Some(Hsl.new(10.0, 200.0, 0.0 / 0.0)),
+    }.clamped()
+    assert (spec.opacity, spec.hue, spec.lightness) == (100.0, 0.0, 0.0)
+    assert spec.text == .Some(Hsl.new(10.0, 100.0, 0.0))
+}
+
+priv fn hex_trip(text: str) -> str {
+    let .Some(color) = parse_hex(text) else { return "none" }
+    format_hex(color)
+}
+
+test "hex parses, formats and round-trips" {
+    for hex in ["#1e1e2e", "#cdd6f4", "#000000", "#ffffff", "#8839ef", "#ff0000"] {
+        assert hex_trip(hex) == hex
+    }
+    assert hex_trip(" CBA6F7 ") == "#cba6f7"
+    assert hex_trip("#f0a") == "#ff00aa"
+    for bad in ["", "#", "#12345", "#1234567", "#gg0000", "red", "#+12345"] {
+        assert_that(parse_hex(bad) is .None, bad)
+    }
+    // Every built-in color survives a trip through its hex.
+    for spec in builtin_themes() {
+        for role in COLOR_ROLES {
+            if spec.color_of(role) is .Some(color) {
+                let hex = format_hex(color)
+                assert hex_trip(hex) == hex
+            }
+        }
+    }
+}
+
+priv fn parse_theme(json: str) -> Option<ThemeSpec> {
+    let theme: Option<ThemeSpec> = try { ThemeSpec.from_value(std.json.Value.parse(json)?)? }
+    theme
+}
+
+test "themes round-trip and fill missing fields from the default" {
+    for theme in builtin_themes() {
+        assert parse_theme(theme.to_value().encode()) == .Some(theme.clone())
+    }
+    let partial = parse_theme(r#"{"name":"Mine","mode":"Solid","accent_hue":30}"#)
+    assert partial == .Some(ThemeSpec { name: "Mine", mode: .Solid, accent_hue: 30.0 })
+    // A v0.2 theme (no overrides) loads, and the default writes none.
+    let .Some(old) = parse_theme(
+        r#"{"name":"Old","mode":"Regular","opacity":80,"tint":0,"hue":220,
+        "saturation":6,"lightness":17,"accent_hue":214,"accent_saturation":14,
+        "accent_lightness":74,"result_hue":38,"result_saturation":78,
+        "result_lightness":68}"#,
+    ) else { fail NotFound {} }
+    assert old.text is .None && old.code_bg is .None && old.task is .None
+    assert old.hue == 220.0
+    assert ThemeSpec {}.to_value().get_view("text") is .None
+    assert parse_theme(r#"{"text":[10,20,30]}"#) == .Some(ThemeSpec { text: .Some(Hsl.new(10.0, 20.0, 30.0)) })
+    // A mode from a newer Margin reads as regular glass; a wrong shape fails.
+    assert parse_theme(r#"{"mode":"Holographic"}"#) == .Some(ThemeSpec {})
+    assert parse_theme(r#"{"hue":"red"}"#) is .None
+    assert parse_theme(r#"{"text":[10,20]}"#) is .None
+    assert parse_theme("3") is .None
+}
+
+priv fn role_hex(spec: ThemeSpec, role: ColorRole) -> str {
+    let .Some(color) = spec.color_of(role) else { return "none" }
+    format_hex(color)
+}
+
+test "built-ins start with the default and have unique names" {
+    let themes = builtin_themes()
+    assert themes[0] == ThemeSpec {}
+    assert themes[0].name == DEFAULT_THEME
+    let names: Vec<str> = []
+    for theme in themes {
+        assert_that(!names.contains(theme.name), "two themes named ${theme.name}")
+        names.push(theme.name.clone())
+    }
+    assert names == [
+        "Margin", "Daylight", "Graphite", "Midnight", "Paper", "Clear", "Catppuccin Mocha",
+        "Catppuccin Macchiato", "Catppuccin Frappé", "Catppuccin Latte", "Tokyo Night", "Nord",
+        "Dracula", "Gruvbox Dark", "Rosé Pine", "Hemoglobin", "Gauze",
+    ]
+    assert find_theme("Paper", []).mode == .Solid
+    assert find_theme("Clear", []).mode == .Clear
+    let mocha = find_theme("Catppuccin Mocha", [])
+    assert role_hex(mocha, .Material) == "#1e1e2e"
+    assert role_hex(mocha, .Accent) == "#cba6f7"
+    assert role_hex(mocha, .Text) == "#cdd6f4"
+    // Midnight keeps its v0.2 values (users may have it selected).
+    let midnight = find_theme("Midnight", [])
+    assert (midnight.opacity, midnight.tint) == (80.0, 30.0)
+    assert midnight.color_of(.Accent) == .Some(Hsl.new(212.0, 100.0, 68.0))
+}
+
+test "the blood pair is one dark and one light theme in red" {
+    let hemoglobin = Palette.derive(find_theme("Hemoglobin", []))
+    let gauze = Palette.derive(find_theme("Gauze", []))
+    assert hemoglobin.dark && !gauze.dark
+    for accent in [hemoglobin.accent, gauze.accent] {
+        assert_that(accent.r > accent.g * 2.0 && accent.r > accent.b * 2.0, "$accent is red")
+    }
+    // Bone text and warm dark; dried blood on bandage paper.
+    assert hemoglobin.text.r > hemoglobin.text.b
+    assert hemoglobin.surface_estimate.r > hemoglobin.surface_estimate.b
+    assert gauze.text.r > gauze.text.g
+    assert gauze.surface_estimate.r > gauze.surface_estimate.b
+}
+
+test "find_theme prefers built-ins, then custom, then the default" {
+    let custom = ThemeSpec { name: "Mine", hue: 10.0 }
+    assert find_theme("Paper", []).name == "Paper"
+    assert find_theme("Mine", [custom.clone()]) == custom
+    assert find_theme("Gone", [custom.clone()]) == ThemeSpec {}
+}
+
+test "glass tint and background follow the mode" {
+    let spec = ThemeSpec { tint: 40.0, opacity: 30.0 }
+    assert spec.glass_tint() == .Some(spec.color(0.4))
+    assert spec.background().a == 0.3
+    spec.mode = .Solid
+    assert spec.glass_tint() is .None
+    assert spec.background().a == 1.0
+}

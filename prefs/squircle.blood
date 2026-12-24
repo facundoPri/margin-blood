@@ -1,0 +1,122 @@
+//! Apple-style continuous-corner ("squircle") rounded rectangles.
+//!
+//! iOS 7+ `UIBezierPath(roundedRect:cornerRadius:)` and
+//! `CALayer.cornerCurve = .continuous` do not draw a circular arc per corner:
+//! the curvature ramps up from the straight edge, so each corner starts
+//! ≈1.528665 × r from the vertex and is built from three cubic Béziers. The
+//! coefficients below are the published reverse-engineering of that path by
+//! PaintCode, "Code for iOS 7 rounded rectangles"
+//! (<https://www.paintcodeapp.com/news/code-for-ios-7-rounded-rectangles>),
+//! also discussed in Figma's "Desperately seeking squircles"
+//! (<https://www.figma.com/blog/desperately-seeking-squircles/>). Like UIKit,
+//! the radius is clamped so a corner never spans more than half a side.
+
+namespace prefs
+
+/// Distance from the vertex, in radii, where a continuous corner starts.
+pub const CORNER_EXTENT: f32 = 1.5286648
+
+@derive(Copy, Eq, Show)
+pub struct PathPoint {
+    pub x: f32
+    pub y: f32
+}
+
+/// One cubic of a corner, in unit-radius coordinates from the vertex.
+@derive(Copy)
+struct CornerCubic {
+    ctrl1: PathPoint
+    ctrl2: PathPoint
+    to: PathPoint
+}
+
+/// One corner, measured from the vertex: `x` along the edge the path arrives
+/// on, `y` along the edge it leaves on. The published path also has a ≈0.04 r
+/// straight piece at one end only; it is dropped here so every corner is
+/// exactly mirror-symmetric.
+const CORNER: [CornerCubic; 3] = [
+    CornerCubic {
+        ctrl1: PathPoint { x: 1.0884932, y: 0.0 },
+        ctrl2: PathPoint { x: 0.8684069, y: 0.0 },
+        to: PathPoint { x: 0.631494, y: 0.074911 },
+    },
+    CornerCubic {
+        ctrl1: PathPoint { x: 0.3728239, y: 0.169059 },
+        ctrl2: PathPoint { x: 0.169059, y: 0.3728239 },
+        to: PathPoint { x: 0.074911, y: 0.631494 },
+    },
+    CornerCubic {
+        ctrl1: PathPoint { x: 0.0, y: 0.8684069 },
+        ctrl2: PathPoint { x: 0.0, y: 1.0884932 },
+        to: PathPoint { x: 0.0, y: 1.5286648 },
+    },
+]
+
+/// A path command (y down).
+@derive(Copy, Eq, Show)
+pub enum Segment {
+    MoveTo(PathPoint)
+    LineTo(PathPoint)
+    CubicTo { ctrl1: PathPoint, ctrl2: PathPoint, to: PathPoint }
+    Close
+}
+
+/// The radius actually drawn for a `width`×`height` rect: never negative and
+/// small enough that two corners meet at most in the middle of a side.
+pub fn clamp_radius(width: f32, height: f32, radius: f32) -> f32 {
+    radius.clamp(0.0, width.min(height).max(0.0) / 2.0 / CORNER_EXTENT)
+}
+
+/// A corner of the outline, in the order the path visits them.
+@derive(Copy)
+enum Corner {
+    /// Arrives going right on the top edge, leaves down the right edge.
+    TopRight
+    /// Arrives down the right edge, leaves left along the bottom.
+    BottomRight
+    /// Arrives going left, leaves up the left edge.
+    BottomLeft
+    /// Arrives going up, leaves right along the top.
+    TopLeft
+}
+
+/// Closed outline of a continuous-corner rect at (`x`, `y`) sized
+/// `width`×`height`, clockwise from the top edge. To stroke inside a rect,
+/// ask for one inset by half the stroke, its radius reduced as much.
+pub fn squircle(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Vec<Segment> {
+    let r = clamp_radius(width, height, radius)
+    let right = x + width
+    let bottom = y + height
+    let out: Vec<Segment> = [.MoveTo(PathPoint { x: x + CORNER_EXTENT * r, y })]
+    for corner in [Corner.TopRight, Corner.BottomRight, Corner.BottomLeft, Corner.TopLeft] {
+        let vertex: PathPoint = match corner {
+            .TopRight => PathPoint { x: right, y },
+            .BottomRight => PathPoint { x: right, y: bottom },
+            .BottomLeft => PathPoint { x, y: bottom },
+            .TopLeft => PathPoint { x, y },
+        }
+        out.push(.LineTo(corner.place(vertex, r, PathPoint { x: CORNER_EXTENT, y: 0.0 })))
+        if r == 0.0 { continue }
+        for c in CORNER {
+            out.push(.CubicTo {
+                ctrl1: corner.place(vertex, r, c.ctrl1),
+                ctrl2: corner.place(vertex, r, c.ctrl2),
+                to: corner.place(vertex, r, c.to),
+            })
+        }
+    }
+    out.push(.Close)
+    out
+}
+
+/// The point `along`/`across` a corner (in radii) from its vertex.
+priv fn Corner.place(corner: Corner, vertex: PathPoint, r: f32, unit: PathPoint) -> PathPoint {
+    let along = unit.x * r
+    let across = unit.y * r
+    match corner {
+        .TopRight => PathPoint { x: vertex.x - along, y: vertex.y + across },
+        .BottomRight => PathPoint { x: vertex.x - across, y: vertex.y - along },
+        .BottomLeft => PathPoint { x: vertex.x + along, y: vertex.y - across },
+        .TopLeft => PathPoint { x: vertex.x + across, y: vertex.y + along },
+    }
+}

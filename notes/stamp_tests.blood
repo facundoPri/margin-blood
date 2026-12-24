@@ -1,0 +1,64 @@
+namespace notes
+
+priv fn civil(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> Civil { Civil { year, month, day, hour, minute, second } }
+
+/// A zone two hours east until 1_700_000_000 s, one hour east from then on.
+priv layer AutumnClock: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { if t.ns < 1_700_000_000_000_000_000 { 7200 } else { 3600 } }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+test "utc fields known dates" {
+    assert utc_fields(0) == civil(1970, 1, 1, 0, 0, 0)
+    assert utc_fields(951_782_400) == civil(2000, 2, 29, 0, 0, 0)
+    assert utc_fields(1_700_000_000) == civil(2023, 11, 14, 22, 13, 20)
+    assert utc_fields(-1) == civil(1969, 12, 31, 23, 59, 59)
+}
+
+test "timestamp shape" {
+    provide { std.sys.Clock.Live } {
+        let s = local_timestamp(std.sys.Clock.wall())
+        assert s.len() == 15
+        for i in 0..15 { assert if i == 8 { s.byte(i) == '-' } else { s.byte(i) >= '0' && s.byte(i) <= '9' } }
+    }
+}
+
+test "timestamp round trips through parse" {
+    provide { std.sys.Clock.Live } {
+        let t = std.time.Timestamp { ns: 1_700_000_000_000_000_000 }
+        let stamp = local_timestamp(t)
+        assert parse_timestamp(stamp) == .Some(t)
+        assert parse_timestamp("$stamp-3") == .Some(t)
+    }
+}
+
+test "parse rejects other names" {
+    provide { std.sys.Clock.Live } {
+        for name in ["notes", "20231114-2213", "20231114_221320", "20231114-221320-", "20231114-221320x", "20231314-221320"] {
+            assert parse_timestamp(name) is .None
+        }
+    }
+}
+
+// ---- beyond the Rust tests: what `localtime_r` and `mktime` do there ----
+
+test "stamps are local time on both sides of a clock change" {
+    provide { AutumnClock } {
+        for secs: i64 in [1_699_990_000i64, 1_700_010_000i64] {
+            let t = at_seconds(secs)
+            assert parse_timestamp(local_timestamp(t)) == .Some(t)
+        }
+        assert local_timestamp(at_seconds(1_699_990_000)) == "20231114-212640"
+        assert local_timestamp(at_seconds(1_700_010_000)) == "20231115-020000"
+    }
+}
+
+test "a day past the month's end runs over and far years don't trap" {
+    provide { std.sys.Clock.Fixed } {
+        assert parse_timestamp("20230231-000000") == parse_timestamp("20230303-000000")
+        assert parse_timestamp("99991231-235959") is .Some(_)
+        assert parse_timestamp("00000101-000000") is .Some(_)
+    }
+}

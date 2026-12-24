@@ -1,0 +1,34 @@
+namespace prefs
+
+test "a slider maps the thumb's travel to whole values" {
+    // 100 pt wide at x = 10: the thumb center runs 17..103.
+    assert slider_value(0.0, 10.0, 100.0, 360.0) == 0.0
+    assert slider_value(17.0, 10.0, 100.0, 360.0) == 0.0
+    assert slider_value(60.0, 10.0, 100.0, 360.0) == 180.0
+    assert slider_value(103.0, 10.0, 100.0, 360.0) == 360.0
+    assert slider_value(500.0, 10.0, 100.0, 360.0) == 360.0
+    assert slider_value(38.5, 10.0, 100.0, 100.0) == 25.0
+}
+
+test "tile names break after the first word" {
+    assert chip_lines("Catppuccin Macchiato") == ("Catppuccin", .Some("Macchiato"))
+    assert chip_lines("Ocean copy 2") == ("Ocean", .Some("copy 2"))
+    assert chip_lines("Nord") == ("Nord", .None)
+    // Every built-in line is a single short word: none needs an ellipsis in a
+    // 60 pt tile at 11 pt (≈ 6 pt a letter).
+    for spec in builtin_themes() {
+        let (first, rest) = chip_lines(spec.name)
+        for line in [first.clone(), rest ?? ""] {
+            assert_that(!line.contains(" ") && line.len <= 10, line)
+        }
+    }
+}
+
+test "paths in home are abbreviated" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/Users/me")])?) } {
+        assert display_path("/Users/me/Notes") == "~/Notes"
+        assert display_path("/Users/me") == "~"
+        assert display_path("/Users/meg/Notes") == "/Users/meg/Notes"
+        assert display_path("/Volumes/x") == "/Volumes/x"
+    }
+}

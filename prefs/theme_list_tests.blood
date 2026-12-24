@@ -1,0 +1,68 @@
+namespace prefs
+
+priv fn named(name: str) -> ThemeSpec {
+    ThemeSpec {
+        name: name.clone(),
+        opacity: 80.0,
+        tint: 20.0,
+        hue: 220.0,
+        saturation: 10.0,
+        lightness: 12.0,
+        accent_hue: 160.0,
+        accent_saturation: 58.0,
+        accent_lightness: 60.0,
+        result_hue: 162.0,
+        result_saturation: 47.0,
+        result_lightness: 66.0,
+    }
+}
+
+priv fn two_builtins() -> Vec<ThemeSpec> { [named("Margin"), named("Paper")] }
+
+test "resolve falls back to the first built-in" {
+    let builtins = two_builtins()
+    let custom: Vec<ThemeSpec> = [named("Mine")]
+    assert resolve_theme("Paper", builtins, custom).name == "Paper"
+    assert resolve_theme("Mine", builtins, custom).name == "Mine"
+    assert resolve_theme("Deleted", builtins, custom).name == "Margin"
+    assert is_builtin_theme("Paper", builtins)
+    assert !is_builtin_theme("Mine", builtins)
+}
+
+test "duplicates get unique names" {
+    let builtins = two_builtins()
+    let custom: Vec<ThemeSpec> = []
+    assert duplicate_theme(named("Margin"), builtins, mut custom) == "Margin copy"
+    assert duplicate_theme(named("Margin"), builtins, mut custom) == "Margin copy 2"
+    let second = custom[1].clone()
+    assert duplicate_theme(second, builtins, mut custom) == "Margin copy 3"
+    assert custom.len() == 3
+    assert custom[0].hue == 220.0
+    // A bare "copy" is a name, not a suffix.
+    assert unique_theme_name("copy", builtins, custom) == "copy copy"
+}
+
+priv fn rename_refusal(from: str, to: str, mut custom: Vec<ThemeSpec>) -> Option<RenameRefusal> {
+    match try rename_theme(from, to, two_builtins(), mut custom) {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e.why),
+    }
+}
+
+test "rename rules" {
+    let custom: Vec<ThemeSpec> = [named("Mine"), named("Other")]
+    assert rename_refusal("Mine", "  ", mut custom) == .Some(.Empty)
+    assert rename_refusal("Mine", "Paper", mut custom) == .Some(.Taken)
+    assert rename_refusal("Mine", "Other", mut custom) == .Some(.Taken)
+    assert rename_refusal("Margin", "X", mut custom) == .Some(.NotCustom)
+    assert rename_theme("Mine", " Mine ", two_builtins(), mut custom)? == "Mine"
+    assert rename_theme("Mine", " Dusk ", two_builtins(), mut custom)? == "Dusk"
+    assert custom[0].name == "Dusk"
+}
+
+test "delete removes only that theme" {
+    let custom: Vec<ThemeSpec> = [named("Mine"), named("Other")]
+    assert delete_theme("Mine", mut custom)
+    assert !delete_theme("Mine", mut custom)
+    assert custom == [named("Other")]
+}

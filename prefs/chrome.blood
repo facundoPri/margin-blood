@@ -1,0 +1,46 @@
+//! When the window chrome shows: the close button, the title bar buttons and
+//! the formatting pill's "T" show button, as one state. It follows the
+//! pointer at once (no delay timer), and is held while something needs it.
+//! AppKit may never report an exit (a scroll, then a fast move out), so
+//! while the pointer alone shows the chrome its location is checked against
+//! AppKit every [[POINTER_CHECK_MS]]. Pure: the window feeds it the state of
+//! the frame and what AppKit says.
+
+namespace prefs
+
+/// How often AppKit is asked where the pointer is while
+/// [[ChromeInputs.checks_pointer]].
+pub const POINTER_CHECK_MS: u64 = 60
+
+/// What the chrome's visibility depends on.
+@derive(Copy, Eq, Show)
+pub struct ChromeInputs {
+    /// The pointer is over the window (confirmed by AppKit on exits).
+    pub pointer_inside: bool = false
+    /// A popup (⌘K, ⌘P, a pill menu, Settings) is open over the note.
+    pub popup_open: bool = false
+    /// A chrome control (the "T" show button) has keyboard focus.
+    pub chrome_focused: bool = false
+    /// A title bar drag is moving the window.
+    pub dragging: bool = false
+}
+
+/// Whether the chrome shows.
+pub fn ChromeInputs.visible(inputs: ChromeInputs) -> bool {
+    inputs.pointer_inside || inputs.popup_open || inputs.chrome_focused || inputs.dragging
+}
+
+/// Whether the pointer being inside should be checked against AppKit: it is, as
+/// far as events go, and neither a popup (a pointer over an overhanging popup is
+/// outside the note) nor a window drag (the window moves with the pointer)
+/// holds the chrome.
+pub fn ChromeInputs.checks_pointer(inputs: ChromeInputs) -> bool {
+    inputs.pointer_inside && !inputs.popup_open && !inputs.dragging
+}
+
+/// Whether the pointer is inside after a check: `appkit` is where AppKit has it
+/// now (`.None`: unknown). AppKit only ever takes it out; entering comes from
+/// mouse moves.
+pub fn pointer_inside_after_check(inside: bool, appkit: Option<bool>) -> bool {
+    inside && appkit != .Some(false)
+}

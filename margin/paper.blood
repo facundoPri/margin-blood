@@ -1,0 +1,261 @@
+//! What a window shows, as plain data: planes of marks with a list of places
+//! that react to the pointer. Screens fill a [[Paper]]; [[Paper.show]] hands it
+//! to Blood's view.
+
+namespace margin
+
+/// A piece of text at a baseline-centred box.
+@derive(Copy)
+priv struct TextMark {
+    from: u64
+    to: u64
+    at: ui.Rect
+    size: f32
+    face: u8
+    color: ui.Color
+    align: ui.TextAlign
+}
+
+/// One quadratic stroke with round ends.
+@derive(Copy)
+priv struct Stroke {
+    a: ui.canvas.Pt
+    c: ui.canvas.Pt
+    b: ui.canvas.Pt
+    width: f32
+    ink: ui.Color
+}
+
+@derive(Copy)
+priv struct Picture {
+    at: ui.Rect
+    image: ui.ImageId
+    radius: f32
+    opacity: f32
+}
+
+/// Marks drawn together: rects, then text, then strokes, then pictures.
+struct Plane {
+    /// Marks are cut to this box, and drawn relative to the window all the same.
+    clip: Option<ui.Rect> = .None
+    rects: Vec<ui.PaintRect> = []
+    texts: Vec<TextMark> = []
+    strokes: Vec<Stroke> = []
+    pictures: Vec<Picture> = []
+}
+
+/// A place the pointer can act on.
+@derive(Copy)
+struct Hit {
+    at: ui.Rect
+    target: Target
+}
+
+pub struct Paper {
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    planes: Vec<Plane> = [Plane {}]
+    /// The first `used` planes hold marks; the rest wait to be filled again.
+    used: u64 = 1
+    letters: str = ""
+    hits: Vec<Hit> = []
+}
+
+/// Wipes the paper for a window `w` by `h`, keeping its memory.
+pub fn Paper.begin(mut p: Paper, w: f32, h: f32) {
+    p.w = w
+    p.h = h
+    for i in 0..p.used { p.planes[i].reset(.None) }
+    p.used = 1
+    p.letters = ""
+    p.hits.clear()
+}
+
+priv fn Plane.reset(mut p: Plane, clip: Option<ui.Rect>) {
+    p.clip = clip
+    p.rects.clear()
+    p.texts.clear()
+    p.strokes.clear()
+    p.pictures.clear()
+}
+
+/// Starts a plane over everything drawn so far, cut to `clip`.
+pub fn Paper.plane(mut p: Paper, clip: Option<ui.Rect> = .None) {
+    if p.used == p.planes.len() { p.planes.push(Plane {}) }
+    p.planes[p.used].reset(clip)
+    p.used += 1
+}
+
+pub fn Paper.fill(mut p: Paper, at: ui.Rect, color: ui.Color, radius: f32 = 0.0) {
+    p.planes[p.used - 1].rects.push(ui.PaintRect { at, fill: color, radius })
+}
+
+/// A filled box with its border drawn inside.
+pub fn Paper.frame(mut p: Paper, at: ui.Rect, fill: ui.Color, border: ui.Color, radius: f32, width: f32 = 1.0) {
+    p.planes[p.used - 1].rects.push(ui.PaintRect { at, fill, radius, border_w: width, border_color: border })
+}
+
+/// A soft shadow under a box: stacked outlines growing out of it.
+pub fn Paper.shadow(mut p: Paper, at: ui.Rect, radius: f32, color: ui.Color, blur: f32, dy: f32) {
+    let rings: u64 = 7
+    for i in 0..rings {
+        let out = blur * 0.62 * (i.to_f32() / rings.to_f32())
+        let share = ui.Color.scale_alpha(color, 0.20 * (1.0 - i.to_f32() / rings.to_f32()))
+        p.fill(grown(ui.Rect.new(at.x, at.y + dy, at.w, at.h), out), share, radius + out)
+    }
+}
+
+/// `text` in the box `at`, centred vertically. Nothing is wrapped or cut.
+pub fn Paper.text(
+    mut p: Paper,
+    at: ui.Rect,
+    text: str,
+    size: f32,
+    color: ui.Color,
+    face: u8 = FACE_BODY,
+    align: ui.TextAlign = .Left,
+) {
+    if text.len() == 0 { return }
+    let from = p.letters.len()
+    p.letters.push(text)
+    let to = p.letters.len()
+    p.planes[p.used - 1].texts.push(TextMark { from, to, at, size, face, color, align })
+}
+
+pub fn Paper.stroke(mut p: Paper, a: (f32, f32), b: (f32, f32), width: f32, ink: ui.Color) {
+    p.curve(a, ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), b, width, ink)
+}
+
+pub fn Paper.curve(mut p: Paper, a: (f32, f32), c: (f32, f32), b: (f32, f32), width: f32, ink: ui.Color) {
+    p.planes[p.used - 1].strokes.push(Stroke {
+        a: ui.canvas.Pt.new(a.0, a.1)
+        c: ui.canvas.Pt.new(c.0, c.1)
+        b: ui.canvas.Pt.new(b.0, b.1)
+        width
+        ink
+    })
+}
+
+/// `icon` in a square of `side` points with its corner at (`x`, `y`).
+pub fn Paper.icon(mut p: Paper, icon: prefs.Icon, x: f32, y: f32, side: f32, ink: ui.Color) {
+    let (from, to) = glyph(icon.file_name())
+    let k = side / 2400.0
+    let i = from
+    while i < to {
+        p.curve(
+            (x + GLYPHS[i].to_f32() * k, y + GLYPHS[i + 1].to_f32() * k),
+            (x + GLYPHS[i + 2].to_f32() * k, y + GLYPHS[i + 3].to_f32() * k),
+            (x + GLYPHS[i + 4].to_f32() * k, y + GLYPHS[i + 5].to_f32() * k),
+            side / 12.0,
+            ink,
+        )
+        i += 6
+    }
+}
+
+/// `icon` in the middle of `at`.
+pub fn Paper.icon_in(mut p: Paper, icon: prefs.Icon, at: ui.Rect, side: f32, ink: ui.Color) {
+    p.icon(icon, at.x + (at.w - side) / 2.0, at.y + (at.h - side) / 2.0, side, ink)
+}
+
+pub fn Paper.picture(mut p: Paper, at: ui.Rect, image: ui.ImageId, radius: f32 = 0.0, opacity: f32 = 1.0) {
+    p.planes[p.used - 1].pictures.push(Picture { at, image, radius, opacity })
+}
+
+/// The pointer reaches `target` over `at`; later places lie over earlier ones.
+pub fn Paper.hit(mut p: Paper, at: ui.Rect, target: Target) {
+    let seen = match p.planes[p.used - 1].clip {
+        .Some(clip) => overlap(at, clip),
+        .None => at,
+    }
+    if seen.w > 0.0 && seen.h > 0.0 { p.hits.push(Hit { at: seen, target }) }
+}
+
+/// What lies under (`x`, `y`).
+pub fn Paper.target_at(p: Paper, x: f32, y: f32) -> Option<Target> {
+    let i = p.hits.len()
+    while i > 0 {
+        i -= 1
+        if within(p.hits[i].at, x, y) { return .Some(p.hits[i].target) }
+    }
+    .None
+}
+
+/// Where the last place for `target` is.
+pub fn Paper.place_of(p: Paper, target: Target) -> Option<ui.Rect> {
+    let i = p.hits.len()
+    while i > 0 {
+        i -= 1
+        if p.hits[i].target == target { return .Some(p.hits[i].at) }
+    }
+    .None
+}
+
+pub fn within(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+/// `r` with every side moved out by `by`.
+pub fn grown(r: ui.Rect, by: f32) -> ui.Rect { ui.Rect.new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by) }
+
+pub fn overlap(a: ui.Rect, b: ui.Rect) -> ui.Rect {
+    let x = a.x.max(b.x)
+    let y = a.y.max(b.y)
+    ui.Rect.new(x, y, ((a.x + a.w).min(b.x + b.w) - x).max(0.0), ((a.y + a.h).min(b.y + b.h) - y).max(0.0))
+}
+
+/// Draws the paper into the open window. `corner` rounds the window itself.
+pub fn Paper.show<Msg: std.Clone>(p: Paper, mut v: ui.View<Msg>, corner: f32) {
+    let sheet = v.style(ui.Style { radius: corner, clip_children: true })
+    let whole = ui.Box { style: sheet, w: .Fill, h: .Fill }
+    v.stack("paper", whole, { mut v =>
+        if v.is_probe { return }
+        for i in 0..p.used { p.show_plane(mut v, i) }
+    })
+}
+
+priv fn Paper.show_plane<Msg>(p: Paper, mut v: ui.View<Msg>, i: u64) {
+    let .Some(clip) = p.planes[i].clip else {
+        v.stack_at("plane", i, ui.Box.fill(), { mut v => p.marks(mut v, i, 0.0, 0.0) })
+        return
+    }
+    if clip.w <= 0.0 || clip.h <= 0.0 { return }
+    let cut = v.style(ui.Style { clip_children: true })
+    let inset = ui.Insets { left: clip.x, top: clip.y, right: 0.0, bottom: 0.0 }
+    v.col_at("cut", i, ui.Box { w: .Fill, h: .Fill, pad: inset }, { mut v =>
+        let window = ui.Box { style: cut, w: .Fixed { pt: clip.w }, h: .Fixed { pt: clip.h } }
+        v.stack("window", window, { mut v => p.marks(mut v, i, clip.x, clip.y) })
+    })
+}
+
+/// Plane `i`'s marks, moved left by `dx` and up by `dy`.
+priv fn Paper.marks<Msg>(p: Paper, mut v: ui.View<Msg>, i: u64, dx: f32, dy: f32) {
+    let plane = p.planes[i]
+    for r in plane.rects { let _ = v.paint_rect(ui.PaintRect { at: moved(r.at, dx, dy), ..r }) }
+    for t in plane.texts {
+        let font = ui.Font.aligned(t.size, t.face, t.align)
+        let text = p.letters[t.from..t.to]
+        let _ = v.paint_text(text, ui.PaintText { at: moved(t.at, dx, dy), color: t.color, font })
+    }
+    // A canvas holds 256 strokes; a curve may take a few.
+    let from: u64 = 0
+    while from < plane.strokes.len() {
+        let to = if from + 64 < plane.strokes.len() { from + 64 } else { plane.strokes.len() }
+        v.canvas_static("ink$from", ui.Size { w: p.w, h: p.h }, { mut ctx =>
+            for k in from..to {
+                let s = plane.strokes[k]
+                let style = ui.canvas.StrokeStyle { width: s.width, ink: s.ink, caps: ui.CAP_ROUND }
+                ctx.quad_bezier(s.a.translate(- dx, - dy), s.c.translate(- dx, - dy), s.b.translate(- dx, - dy), style)
+            }
+        })
+        from = to
+    }
+    for k in 0..plane.pictures.len() {
+        let pic = plane.pictures[k]
+        let style = v.style(ui.Style { radius: pic.radius, opacity: pic.opacity, clip_children: true })
+        let pad = ui.Insets { left: pic.at.x - dx, top: pic.at.y - dy, right: 0.0, bottom: 0.0 }
+        v.col_at("picture", k, ui.Box { w: .Fill, h: .Fill, pad }, { mut v =>
+            v.image_styled("image", ui.Size { w: pic.at.w, h: pic.at.h }, pic.image, style)
+        })
+    }
+}
+
+priv fn moved(r: ui.Rect, dx: f32, dy: f32) -> ui.Rect { ui.Rect.new(r.x - dx, r.y - dy, r.w, r.h) }
