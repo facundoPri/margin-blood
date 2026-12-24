@@ -1,0 +1,9 @@
+//! The controls of the settings panel.
+
+namespace margin
+
+@derive(Copy, Eq, Show)
+pub enum Control {
+    Close
+    Appearance { value: prefs.Appearance }
+}

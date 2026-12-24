@@ -1,0 +1,403 @@
+//! Drawing the note.
+
+namespace margin
+
+/// What the pointer is over, eased so things fade in.
+@derive(Copy)
+pub struct Hover {
+    pub target: Option<Target> = .None
+    /// The list item under the pointer, and how shown its grip is.
+    pub item: Option<u64> = .None
+    pub grip: f32 = 0.0
+    /// The code block under the pointer.
+    pub code: Option<u64> = .None
+}
+
+/// The parts that go under the blood: code blocks.
+pub fn Editor.paint_under(e: Editor, mut p: Paper, skin: Skin) {
+    for k in 0..e.doc.code.len() {
+        let at = e.code_box(k)
+        if at.y > e.view.y + e.view.h || at.y + at.h < e.view.y { continue }
+        p.frame(at, skin.code_bg, skin.code_border, scaled(CODE_RADIUS, e.base))
+    }
+}
+
+/// How opaque text is at a height: it fades under the bars while scrolled past them.
+priv fn Editor.fade(e: Editor) -> buffer.EdgeFade {
+    let below = e.doc.height - e.scroll - e.view_height()
+    let strength = buffer.Edges {
+        top: std.f32.clamp(e.scroll / EDGE_FADE, 0.0, 1.0)
+        bottom: std.f32.clamp(below / EDGE_FADE, 0.0, 1.0)
+    }
+    buffer.EdgeFade.new(e.view.y, e.view.y + e.view.h, buffer.Edges { top: e.inset_top, bottom: e.inset_bottom }, strength)
+}
+
+/// The note's text and everything on it.
+pub fn Editor.paint(e: Editor, mut p: Paper, skin: Skin, hover: Hover) needs { Ink } {
+    if e.doc.lines.is_empty() { return }
+    let (ox, _) = e.origin()
+    let fade = e.fade()
+    let seen = e.doc.visible(e.scroll - e.inset_top - 40.0, e.scroll + e.view.h + 40.0)
+    p.plane()
+    p.hit(e.view, .Text)
+    let picked = e.buf.selection()
+    for i in seen.start..seen.end { e.paint_back(mut p, skin, i, ox, picked) }
+    for i in seen.start..seen.end { e.paint_line(mut p, skin, i, ox, fade) }
+    if e.text() == "" {
+        let at = ui.Rect.new(ox, e.line_top(0), e.doc.width, e.doc.lines[0].row_h)
+        p.text(at, "Start typing…", e.base, skin.text_disabled)
+    }
+    p.plane()
+    for i in seen.start..seen.end { e.paint_result(mut p, skin, i, fade, hover) }
+    e.paint_code_heads(mut p, skin, hover)
+    e.paint_grip(mut p, skin, hover)
+    e.paint_caret(mut p, skin, fade)
+    e.paint_overlays(mut p, skin, hover)
+}
+
+/// Selection, inline code, quote bars and rules.
+priv fn Editor.paint_back(e: Editor, mut p: Paper, skin: Skin, i: u64, ox: f32, picked: markdown.Range) {
+    let l = e.doc.lines[i]
+    let y = e.line_top(i)
+    let start = e.doc.starts[i]
+    let info = e.infos[i]
+    if info.kind is .Quote { p.fill(ui.Rect.new(ox - 11.0, y, 3.0, l.height()), skin.accent_wash, 1.5) }
+    if info.kind is .Separator && !l.text_hidden {
+        p.fill(ui.Rect.new(ox, std.f32.round(y + l.row_h / 2.0), e.doc.width, 1.0), skin.border)
+    }
+    if !is_code(info.kind) && !l.text_hidden {
+        for span in info.spans {
+            if span.style != .Code { continue }
+            for r in l.shaped.range_rects(span.range, l.row_h) {
+                let h = std.f32.min(std.f32.round(l.size * 1.19 + 2.0), l.row_h)
+                p.fill(ui.Rect.new(ox + r.x, y + r.y + std.f32.round((l.row_h - h) / 2.0), r.w, h), skin.inline_code_bg, INLINE_CODE_RADIUS)
+            }
+        }
+    }
+    let end = start + l.shaped.len()
+    if picked.start >= picked.end || picked.end < start || picked.start > end { return }
+    if l.image is .Some(image) {
+        if picked.start <= start && picked.end >= end { p.fill(ui.Rect.new(ox - 3.0, y + 1.0, image.w + 6.0, image.h + 6.0), skin.selection, 8.0) }
+        return
+    }
+    if l.text_hidden { return }
+    let r = markdown.Range.new(std.num.max(picked.start, start) - start, std.num.min(picked.end, end) - start)
+    for box in l.shaped.range_rects(r, l.row_h) { p.fill(ui.Rect.new(ox + box.x, y + box.y, box.w, box.h), skin.selection, 3.0) }
+    // The line break shows as a sliver.
+    if picked.end > end {
+        let row = l.shaped.rows.len() - 1
+        let x = l.shaped.x_in_row(l.shaped.len(), row)
+        p.fill(ui.Rect.new(ox + x, y + row.to_f32() * l.row_h, scaled(4.0, e.base), l.row_h), skin.selection, 2.0)
+    }
+}
+
+priv fn Editor.paint_line(e: Editor, mut p: Paper, skin: Skin, i: u64, ox: f32, fade: buffer.EdgeFade) needs { Ink } {
+    let l = e.doc.lines[i]
+    let y = e.line_top(i)
+    if e.drag is .Item { line, .. } && line == i {
+        e.paint_text(mut p, skin, i, ox, y, 0.35, .None)
+        return
+    }
+    let alpha = 1.0
+    if e.infos[i].kind is .Task { checked } {
+        let t = e.pop_of(i)
+        alpha = if checked { lerp(1.0, prefs.CHECKED_OPACITY, ease_out(t)) } else { lerp(prefs.CHECKED_OPACITY, 1.0, ease_out(t)) }
+    }
+    if l.image is .Some(image) {
+        p.hit(ui.Rect.new(ox, y + prefs.LIST_ITEM_GAP, image.w, image.h), .Picture { line: i })
+        return
+    }
+    if !l.text_hidden { e.paint_text(mut p, skin, i, ox, y, alpha, .Some(fade)) }
+    e.paint_marker(mut p, skin, i, ox, y, fade)
+}
+
+priv fn Editor.pop_of(e: Editor, line: u64) -> f32 {
+    for q in e.pops {
+        if q.line == line { return q.t }
+    }
+    1.0
+}
+
+/// Line `i`'s text with its top at `y`.
+priv fn Editor.paint_text(e: Editor, mut p: Paper, skin: Skin, i: u64, ox: f32, y: f32, alpha: f32, fade: Option<buffer.EdgeFade>) needs { Ink } {
+    let l = e.doc.lines[i]
+    let own: u8 = if e.infos[i].kind is .Heading(_) { FACE_SEMIBOLD } else if is_code(e.infos[i].kind) { FACE_MONO } else { FACE_BODY }
+    let base = Ink.stance(l.size, own)
+    for row in 0..l.shaped.rows.len() {
+        let range = l.shaped.row_range(row)
+        let top = y + l.row_h * row.to_f32()
+        let seen = alpha * (if fade is .Some(f) { f.alpha(top + l.row_h / 2.0) } else { 1.0 })
+        if seen <= 0.0 { continue }
+        for run in l.shaped.runs {
+            let start = std.num.max(run.start, range.start)
+            let end = std.num.min(run.end, range.end)
+            if start >= end || run.tone == .Clear { continue }
+            let x = ox + l.shaped.x_in_row(start, row)
+            let w = l.shaped.x_in_row(end, row) - l.shaped.x_in_row(start, row)
+            let color = ui.Color.scale_alpha(skin.tone(run.tone), seen)
+            // Faces sit in the row by their own height; line their baselines up.
+            let dy: f32 = 0.0
+            if run.face != own {
+                let s = Ink.stance(l.size, run.face)
+                dy = ((base.ascent - base.descent) - (s.ascent - s.descent)) / 2.0
+            }
+            p.text(ui.Rect.new(x, top + dy, w + 60.0, l.row_h), l.shaped.text[start..end], l.size, color, run.face)
+            let middle = top + l.row_h / 2.0 + (base.ascent - base.descent) / 2.0
+            if run.underline { p.fill(ui.Rect.new(x, std.f32.round(middle + 2.0), w, 1.0), color) }
+            if run.strike { p.fill(ui.Rect.new(x, std.f32.round(middle - l.size * 0.27), w, 1.0), color) }
+        }
+    }
+}
+
+/// The bullet, number or checkbox of a list item.
+priv fn Editor.paint_marker(e: Editor, mut p: Paper, skin: Skin, i: u64, ox: f32, y: f32, fade: buffer.EdgeFade) {
+    let l = e.doc.lines[i]
+    if !l.shaped.marker_hidden { return }
+    let seen = fade.alpha(y + l.row_h / 2.0)
+    let middle = y + l.row_h / 2.0
+    let side = scaled(prefs.CHECKBOX_SIZE, e.base)
+    match e.infos[i].kind {
+        .Bullet => {
+            let r = scaled(2.5, e.base)
+            let x = ox + l.shaped.marker_x + side / 2.0
+            p.fill(ui.Rect.new(x - r, middle + l.size * 0.085 - r, 2.0 * r, 2.0 * r), ui.Color.scale_alpha(skin.bullet, seen), r)
+        }
+        .Ordered(_) => if l.shaped.number is .Some((label, w)) {
+            let x = std.f32.max(l.shaped.indent - scaled(prefs.LIST_MARKER_GAP, e.base) - w, l.shaped.marker_x)
+            p.text(ui.Rect.new(ox + x, y, w + 40.0, l.row_h), label, l.size, ui.Color.scale_alpha(skin.text_dim, seen))
+        }
+        .Task { checked } => {
+            let .Some(at) = e.checkbox(i) else { return }
+            e.paint_checkbox(mut p, skin, at, checked, e.pop_of(i), seen)
+            p.hit(grown(at, 5.0), .Checkbox { line: i })
+        }
+        _ => {}
+    }
+}
+
+priv fn Editor.paint_checkbox(e: Editor, mut p: Paper, skin: Skin, at: ui.Rect, checked: bool, t: f32, seen: f32) {
+    let zoom = at.w / prefs.CHECKBOX_SIZE
+    let radius = prefs.CHECKBOX_RADIUS * zoom
+    let line = ui.Color.scale_alpha(skin.checkbox_stroke, seen)
+    if !checked {
+        // Unchecking lets the box breathe out.
+        let puff = if t < 1.0 { 2.0 * (1.0 - ease_out(t)) } else { 0.0 }
+        p.frame(grown(at, puff), ui.Color.clear(), line, radius + puff, prefs.CHECKBOX_STROKE * zoom)
+        return
+    }
+    let grow = if t < 1.0 { ease_pop(t) } else { 1.0 }
+    if t < 1.0 { p.frame(at, ui.Color.clear(), ui.Color.scale_alpha(line, 1.0 - t), radius, prefs.CHECKBOX_STROKE * zoom) }
+    let fill = lerp(1.0, prefs.CHECKED_OPACITY, ease_out(t))
+    p.fill(grown(at, (grow - 1.0) * at.w / 2.0), ui.Color.scale_alpha(skin.checkbox, fill * seen), radius * std.f32.max(grow, 0.1))
+    // The mark draws itself: the short leg, then the long one.
+    let mark = ui.Color.scale_alpha(skin.check_mark, seen)
+    let a = (at.x + prefs.CHECK_MARK[0].0 * zoom, at.y + prefs.CHECK_MARK[0].1 * zoom)
+    let b = (at.x + prefs.CHECK_MARK[1].0 * zoom, at.y + prefs.CHECK_MARK[1].1 * zoom)
+    let c = (at.x + prefs.CHECK_MARK[2].0 * zoom, at.y + prefs.CHECK_MARK[2].1 * zoom)
+    let first = std.f32.clamp((t - 0.2) / 0.25, 0.0, 1.0)
+    let second = std.f32.clamp((t - 0.45) / 0.4, 0.0, 1.0)
+    let w = prefs.CHECK_MARK_STROKE * zoom
+    if first > 0.0 { p.stroke(a, (lerp(a.0, b.0, first), lerp(a.1, b.1, first)), w, mark) }
+    if second > 0.0 { p.stroke(b, (lerp(b.0, c.0, second), lerp(b.1, c.1, second)), w, mark) }
+}
+
+priv fn Editor.paint_result(e: Editor, mut p: Paper, skin: Skin, i: u64, fade: buffer.EdgeFade, hover: Hover) needs { Ink } {
+    let .Some(at) = e.result_box(i) else { return }
+    let .Some(r) = e.doc.lines[i].result else { return }
+    p.hit(grown(at, 4.0), .Result { line: i })
+    let copied = e.copied == .Some(i)
+    if copied || hover.target == .Some(Target.Result { line: i }) {
+        let pill = ui.Rect.new(at.x - 6.0, at.y + 0.5, at.w + 12.0, at.h - 1.0)
+        p.fill(pill, ui.Color.scale_alpha(skin.result, 0.14), 6.0)
+    }
+    let color = ui.Color.scale_alpha(skin.result, fade.alpha(at.y + at.h / 2.0))
+    for roll in e.rolls {
+        if roll.line == i {
+            paint_roll(mut p, roll, r.text, at, e.base, color)
+            return
+        }
+    }
+    p.text(ui.Rect.new(at.x - 40.0, at.y, at.w + 40.0, at.h), r.text, e.base, color, FACE_DIGITS, .Right)
+}
+
+/// `to` coming up from below where it differs from what was there.
+priv fn paint_roll(mut p: Paper, roll: Roll, to: str, at: ui.Rect, size: f32, color: ui.Color) needs { Ink } {
+    let new = letters(to, size)
+    let old = letters(roll.from, size)
+    let right = at.x + at.w
+    let n = std.num.max(new.len(), old.len())
+    for k in 0..n {
+        // Right to left, each a little after the one before.
+        let t = ease_out(std.f32.clamp(roll.t * 1.5 - k.to_f32() * 0.05, 0.0, 1.0))
+        let here = if k < new.len() { new[new.len() - 1 - k].clone() } else { Letter {} }
+        let gone = if k < old.len() { old[old.len() - 1 - k].clone() } else { Letter {} }
+        let same = here.text == gone.text
+        if here.text != "" {
+            let dy = if same { 0.0 } else { (1.0 - t) * at.h * 0.6 }
+            let x = right - lerp(if same { gone.right } else { here.right }, here.right, t)
+            p.text(ui.Rect.new(x, at.y + dy, 60.0, at.h), here.text, size, ui.Color.scale_alpha(color, if same { 1.0 } else { t }), FACE_DIGITS)
+        }
+        if gone.text != "" && !same && t < 1.0 {
+            p.text(ui.Rect.new(right - gone.right, at.y - t * at.h * 0.6, 60.0, at.h), gone.text, size, ui.Color.scale_alpha(color, 1.0 - t), FACE_DIGITS)
+        }
+    }
+}
+
+struct Letter {
+    text: str = ""
+    /// From the text's right end to this letter's left edge.
+    right: f32 = 0.0
+}
+
+priv fn letters(text: str, size: f32) -> Vec<Letter> needs { Ink } {
+    let cuts: Vec<u64> = []
+    for (at, _) in text.char_indices() { cuts.push(at) }
+    cuts.push(text.len())
+    let xs: Vec<f32> = []
+    Ink.offsets(text, size, FACE_DIGITS, cuts, mut xs)
+    let out: Vec<Letter> = []
+    let n = cuts.len() - 1
+    for i in 0..n { out.push(Letter { text: text[cuts[i]..cuts[i + 1]].clone(), right: xs[n] - xs[i] }) }
+    out
+}
+
+/// The language and the Copy button of the code block under the pointer.
+priv fn Editor.paint_code_heads(e: Editor, mut p: Paper, skin: Skin, hover: Hover) needs { Ink } {
+    let size = scaled(CODE_LABEL, e.base)
+    for k in 0..e.doc.code.len() {
+        let c = e.doc.code[k].clone()
+        let button = e.code_button(k)
+        if button.y > e.view.y + e.view.h || button.y + button.h < e.view.y { continue }
+        let copied = e.code_copied == .Some(c.lines.start)
+        let right = button.x + button.w
+        if copied || hover.code == .Some(c.lines.start) {
+            let target = Target.CopyCode { open: c.lines.start }
+            p.fill(button, if hover.target == .Some(target) { skin.pressed } else { skin.hover }, 6.0)
+            p.text(button, if copied { "Copied" } else { "Copy" }, size, skin.text_dim, FACE_BODY, .Center)
+            p.hit(button, target)
+            right = button.x - scaled(2.0, e.base)
+        }
+        if c.label is .Some(label) {
+            p.text(ui.Rect.new(right - 200.0, button.y, 200.0 - scaled(7.0, e.base), button.h), label, size, skin.text_dim, FACE_BODY, .Right)
+        }
+    }
+}
+
+priv fn Editor.paint_grip(e: Editor, mut p: Paper, skin: Skin, hover: Hover) {
+    let held: Option<u64> = if e.drag is .Item { line, .. } { .Some(line) } else { .None }
+    let .Some(line) = (if held is .Some(_) { held } else { hover.item }) else { return }
+    let .Some(at) = e.grip(line) else { return }
+    p.hit(grown(at, 3.0), .Grip { line })
+    if held is .None && hover.target == .Some(Target.Grip { line }) { p.fill(grown(at, 2.0), skin.hover, 4.0) }
+    let alpha = if held is .Some(_) { 1.0 } else { hover.grip }
+    let unit = at.h / 14.0
+    let r = unit * 1.35
+    let (cx, cy) = (at.x + at.w / 2.0, at.y + at.h / 2.0)
+    for col in [- 1.0f32, 1.0] {
+        for row in [- 1.0f32, 0.0, 1.0] {
+            let dot = ui.Rect.new(cx + unit * 2.6 * col - r, cy + unit * 4.4 * row - r, 2.0 * r, 2.0 * r)
+            p.fill(dot, ui.Color.scale_alpha(skin.text_dim, alpha), r)
+        }
+    }
+}
+
+priv fn Editor.paint_caret(e: Editor, mut p: Paper, skin: Skin, fade: buffer.EdgeFade) {
+    let alpha = e.caret_alpha()
+    if alpha <= 0.0 { return }
+    let at = e.caret_box()
+    if at.h <= 0.0 { return }
+    let inset = std.f32.min(at.h * 0.09, 3.0)
+    // It leans long while it travels.
+    let stretch = std.f32.min(std.f32.abs(e.caret_x.speed) * 0.006, 10.0)
+    let x = if e.caret_x.speed > 0.0 { at.x - stretch } else { at.x }
+    let color = ui.Color.scale_alpha(skin.accent, alpha * fade.alpha(at.y + at.h / 2.0))
+    p.fill(ui.Rect.new(x - 1.0, at.y + inset, 2.0 + stretch, at.h - 2.0 * inset), color, 1.0)
+}
+
+/// The drop line, the picture's corner with its width, and the item in hand.
+priv fn Editor.paint_overlays(e: Editor, mut p: Paper, skin: Skin, hover: Hover) needs { Ink } {
+    let sizing: Option<(u64, f32)> = if e.drag is .Image { line, width, .. } { .Some((line, width)) } else { .None }
+    let pic: Option<u64> = match sizing {
+        .Some((line, _)) => .Some(line)
+        .None => match hover.target {
+            .Some(.Picture { line }) => .Some(line)
+            .Some(.PictureCorner { line }) => .Some(line)
+            _ => .None
+        }
+    }
+    if pic is .Some(line) && e.image_handle(line) is .Some(corner) {
+        p.plane()
+        p.frame(corner, skin.surface, skin.accent, 3.0, 1.5)
+        p.hit(grown(corner, 4.0), .PictureCorner { line })
+        if sizing is .Some((_, width)) {
+            let label = "${width.to_u32()} pt"
+            let w = text_width(label, 11.0, FACE_DIGITS) + 12.0
+            let badge = ui.Rect.new(corner.x + corner.w - w, corner.y - 24.0, w, 19.0)
+            p.frame(badge, skin.surface, skin.border, 5.0)
+            p.text(badge, label, 11.0, skin.text, FACE_DIGITS, .Center)
+        }
+    }
+    let .Item { line, grab_x, grab_y, x, y, drop } = e.drag else { return }
+    p.plane()
+    if drop is .Some(d) { e.paint_drop(mut p, skin, d) }
+    // Lifted: the item follows the pointer on a card of its own.
+    p.plane()
+    let l = e.doc.lines[line]
+    let left = x - grab_x
+    let top = y - grab_y
+    let reach: f32 = 0.0
+    for row in 0..l.shaped.rows.len() { reach = std.f32.max(reach, l.shaped.x_in_row(l.shaped.row_range(row).end, row)) }
+    let card = ui.Rect.new(left + l.shaped.marker_x - 8.0, top - 3.0, reach - l.shaped.marker_x + 18.0, l.height() + 6.0)
+    p.shadow(card, 7.0, skin.popover_shadow, 14.0, 4.0)
+    p.frame(card, skin.surface, skin.border, 7.0)
+    e.paint_text(mut p, skin, line, left, top, 1.0, .None)
+    let still = buffer.EdgeFade.new(0.0, 0.0, buffer.Edges { top: 0.0, bottom: 0.0 }, buffer.Edges { top: 0.0, bottom: 0.0 })
+    if !(e.infos[line].kind is .Task { .. }) { e.paint_marker(mut p, skin, line, left, top, still) }
+    if e.checkbox(line) is .Some(box) {
+        let own = ui.Rect.new(left + l.shaped.marker_x, top + (l.row_h - box.h) / 2.0, box.w, box.h)
+        e.paint_checkbox(mut p, skin, own, e.infos[line].kind is .Task { checked: true }, 1.0, 1.0)
+    }
+}
+
+priv fn Editor.paint_drop(e: Editor, mut p: Paper, skin: Skin, drop: buffer.ItemDrop) {
+    let (ox, oy) = e.origin()
+    match drop {
+        .Nest { under, .. } => {
+            let l = e.doc.lines[under]
+            let x = l.shaped.marker_x - scaled(6.0, e.base)
+            p.fill(ui.Rect.new(ox + x, oy + l.y - 3.0, e.doc.width - x + 6.0, l.height() + 6.0), skin.accent_wash, 6.0)
+        }
+        .Sibling { before, indent } => {
+            let n = e.doc.lines.len()
+            let y = if before >= n {
+                e.doc.height
+            } else if before > 0 {
+                (e.doc.lines[before - 1].y + e.doc.lines[before - 1].height() + e.doc.lines[before].y) / 2.0
+            } else {
+                e.doc.lines[0].y
+            }
+            let x = marker_x(e.level_at(before, indent), e.base)
+            p.fill(ui.Rect.new(ox + x, oy + y - 1.0, e.doc.width - x, 2.0), skin.accent, 1.0)
+            p.fill(ui.Rect.new(ox + x - 3.0, oy + y - 3.0, 6.0, 6.0), skin.accent, 3.0)
+        }
+    }
+}
+
+/// The level of the list line at `indent` nearest to a drop before line `before`.
+priv fn Editor.level_at(e: Editor, before: u64, indent: u64) -> u64 {
+    let levels = markdown.list_levels(e.infos)
+    let n = e.infos.len()
+    if before < n && e.infos[before].kind.is_list() && lead_len(e.buf.line_text(before)) == indent { return levels[before] }
+    let i = std.num.min(before, n)
+    while i > 0 {
+        i -= 1
+        if e.infos[i].kind.is_list() && lead_len(e.buf.line_text(i)) == indent { return levels[i] }
+    }
+    indent / 2
+}
+
+priv fn lead_len(text: str) -> u64 {
+    let n: u64 = 0
+    while n < text.len() && (text.byte(n) == 32 || text.byte(n) == 9) { n += 1 }
+    n
+}

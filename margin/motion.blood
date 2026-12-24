@@ -1,0 +1,54 @@
+//! Movement: springs that settle without overshooting their use, and eases.
+
+namespace margin
+
+/// A value chasing a target. `stiffness` is how fast, in 1/s; 1.0 damping
+/// arrives without a bounce, less wobbles.
+@derive(Copy)
+pub struct Spring {
+    pub at: f32
+    pub to: f32
+    pub speed: f32 = 0.0
+    pub stiffness: f32 = 28.0
+    pub damping: f32 = 1.0
+}
+
+pub fn Spring.still(at: f32, stiffness: f32 = 28.0, damping: f32 = 1.0) -> Spring { Spring { at, to: at, stiffness, damping } }
+
+pub fn Spring.jump(mut s: Spring, to: f32) {
+    s.at = to
+    s.to = to
+    s.speed = 0.0
+}
+
+pub fn Spring.tick(mut s: Spring, dt: f32) {
+    if s.resting() { return }
+    // Short steps keep a stiff spring from ringing after a slow frame.
+    let left = std.f32.min(dt, 0.1)
+    while left > 0.0 {
+        let step = std.f32.min(left, 0.004)
+        let pull = s.stiffness * s.stiffness * (s.to - s.at) - 2.0 * s.damping * s.stiffness * s.speed
+        s.speed += pull * step
+        s.at += s.speed * step
+        left -= step
+    }
+    if std.f32.abs(s.to - s.at) < 0.002 && std.f32.abs(s.speed) < 0.02 { s.jump(s.to) }
+}
+
+pub fn Spring.resting(s: Spring) -> bool { s.at == s.to && s.speed == 0.0 }
+
+pub fn ease_out(t: f32) -> f32 {
+    let u = 1.0 - std.f32.clamp(t, 0.0, 1.0)
+    1.0 - u * u * u
+}
+
+/// Goes past 1 and comes back: a pop.
+pub fn ease_pop(t: f32) -> f32 {
+    let u = std.f32.clamp(t, 0.0, 1.0) - 1.0
+    1.0 + 2.7 * u * u * u + 1.7 * u * u
+}
+
+/// What is left of something decaying at `rate` per second.
+pub fn decay(rate: f32, dt: f32) -> f32 { std.f32.exp(- rate * dt) }
+
+pub fn since(start_ns: u64, now_ns: u64) -> f32 { if now_ns > start_ns { ((now_ns - start_ns).to_f64() / 1e9).to_f32() } else { 0.0 } }

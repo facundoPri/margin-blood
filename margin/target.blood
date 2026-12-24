@@ -8,4 +8,27 @@ pub enum Target {
     Surface
     /// The title bar: moves the window.
     TitleBar
+
+    // The note.
+    Text
+    Checkbox { line: u64 }
+    Result { line: u64 }
+    Grip { line: u64 }
+    Picture { line: u64 }
+    PictureCorner { line: u64 }
+    CopyCode { open: u64 }
+
+    // The note's chrome.
+    Close
+    Do { action: prefs.Action }
+    /// The "Aa" button: folds the formatting pill.
+    Fold
+    OpenMenu { menu: prefs.Menu }
+    MenuRow { row: u64 }
+
+    // The panels.
+    PickerRow { row: u64 }
+    PinRow { row: u64 }
+    DeleteRow { row: u64 }
+    Setting { control: Control }
 }

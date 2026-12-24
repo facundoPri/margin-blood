@@ -1,0 +1,796 @@
+//! The note being edited: the buffer with its layout, results, scrolling and
+//! gestures. Pure but for measuring text; what it wants done outside comes out
+//! of [[Editor.out]].
+
+namespace margin
+
+pub const COPIED_S: f32 = 1.0
+priv const BLINK_S: f32 = 0.53
+priv const AUTOSCROLL_MARGIN: f32 = 12.0
+pub const EDGE_FADE: f32 = 24.0
+pub const GRIP: f32 = 14.0
+pub const MIN_IMAGE_WIDTH: f32 = 48.0
+priv const IMAGE_HANDLE: f32 = 12.0
+
+/// Something for the blood to react to, in window points.
+@derive(Copy, Eq)
+pub enum Fx {
+    /// Text that was there and no longer is.
+    Cut { at: ui.Rect }
+    /// A task was finished: a stroke across its text.
+    Slash { x0: f32, x1: f32, y: f32 }
+    /// A result went below zero.
+    Wound { x: f32, y: f32 }
+    /// A result was copied.
+    Pop { x: f32, y: f32 }
+    /// A key was typed; heavier for bigger edits.
+    Beat { weight: f32 }
+}
+
+pub struct Outbox {
+    pub fx: Vec<Fx> = []
+    pub copied: Option<str> = .None
+    /// The text changed and must be saved.
+    pub edited: bool = false
+}
+
+pub enum Drag {
+    None
+    Char
+    Word { origin: markdown.Range }
+    Line { origin: markdown.Range }
+    /// A list item held by its grip.
+    Item { line: u64, grab_x: f32, grab_y: f32, x: f32, y: f32, drop: Option<buffer.ItemDrop> }
+    /// A picture's corner.
+    Image { line: u64, start: f32, width: f32 }
+}
+
+/// A result changing from one number to another, digit by digit.
+pub struct Roll {
+    pub line: u64
+    pub from: str
+    pub t: f32
+}
+
+pub struct Pop {
+    pub line: u64
+    pub t: f32
+}
+
+pub struct Editor {
+    pub buf: buffer.Buffer
+    pub infos: Vec<markdown.LineInfo> = []
+    pub blocks: Vec<markdown.CodeBlock> = []
+    pub results: Vec<Option<calc.LineResult>> = []
+    pub doc: DocLayout = DocLayout {}
+    /// Pictures by the reference written in the note, in pixels.
+    pub pictures: Map<str, buffer.Pixels> = Map.new()
+    pub base: f32 = prefs.BODY_FONT_SIZE
+    pub view: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    /// Covered by the title bar and the pill.
+    pub inset_top: f32 = 0.0
+    pub inset_bottom: f32 = 0.0
+    pub scale: f32 = 2.0
+    pub scroll: f32 = 0.0
+    pub focused: bool = true
+    /// Movement is allowed; off jumps to every end state.
+    pub moving: bool = true
+    pub drag: Drag = .None
+    pub copied: Option<u64> = .None
+    pub code_copied: Option<u64> = .None
+    copied_for: f32 = 0.0
+    code_copied_for: f32 = 0.0
+    pub rolls: Vec<Roll> = []
+    pub pops: Vec<Pop> = []
+    pub caret_x: Spring = Spring { at: 0.0, to: 0.0, stiffness: 55.0 }
+    pub caret_y: Spring = Spring { at: 0.0, to: 0.0, stiffness: 55.0 }
+    pub caret_h: Spring = Spring { at: 0.0, to: 0.0, stiffness: 55.0 }
+    blink: f32 = 0.0
+    goal_x: Option<f32> = .None
+    autoscroll: bool = false
+    parsed: Option<u64> = .None
+    stale: bool = true
+    pub out: Outbox = Outbox {}
+}
+
+pub fn Editor.new(text: view str) -> Editor { Editor { buf: buffer.Buffer.new(text) } }
+
+pub fn Editor.text(e: Editor) -> view str { e.buf.text() }
+
+/// Shows another note, or the same one edited elsewhere.
+pub fn Editor.set_text(mut e: Editor, text: view str) {
+    e.buf.set_text(text)
+    e.goal_x = .None
+    e.drag = .None
+    e.copied = .None
+    e.code_copied = .None
+    e.rolls = []
+    e.pops = []
+    e.stale = true
+}
+
+/// Everything must be laid out again (a new size, zoom or picture).
+pub fn Editor.touch(mut e: Editor) { e.stale = true }
+
+pub fn Editor.origin(e: Editor) -> (f32, f32) {
+    (e.view.x + prefs.EDITOR_PADDING_X, e.view.y + e.inset_top + prefs.EDITOR_PADDING_Y - e.scroll)
+}
+
+pub fn Editor.text_width(e: Editor) -> f32 { std.f32.max(e.view.w - 2.0 * prefs.EDITOR_PADDING_X, 1.0) }
+
+/// The height text shows in, between the bars.
+pub fn Editor.view_height(e: Editor) -> f32 {
+    std.f32.max(e.view.h - e.inset_top - e.inset_bottom - 2.0 * prefs.EDITOR_PADDING_Y, 1.0)
+}
+
+/// The editor height that would show the whole note.
+pub fn Editor.wanted_height(e: Editor) -> f32 { e.doc.resting + e.inset_top + e.inset_bottom + 2.0 * prefs.EDITOR_PADDING_Y }
+
+/// Reads the text again if it changed. Returns whether it did.
+priv fn Editor.parse(mut e: Editor, c: calc.Calculator) -> bool {
+    if e.parsed == .Some(e.buf.version()) { return false }
+    e.parsed = .Some(e.buf.version())
+    e.infos = markdown.parse_document(e.buf.text())
+    e.blocks = markdown.code_blocks(e.infos)
+    e.evaluate(c)
+    true
+}
+
+/// Works the results out; numbers that changed roll to their new value.
+pub fn Editor.evaluate(mut e: Editor, c: calc.Calculator) {
+    let lines: Vec<calc.LineInput> = []
+    for i in 0..e.infos.len() {
+        let (kind, text) = buffer.calc_input(e.buf.line_text(i), e.infos[i])
+        let kind = match kind {
+            .Math => calc.InputKind.Math
+            .Heading => calc.InputKind.Heading
+            .Ignore => calc.InputKind.Ignore
+        }
+        lines.push(calc.LineInput { text, kind })
+    }
+    let old = std.mem.replace(mut e.results, c.evaluate(lines))
+    e.stale = true
+    let same_place = old.len() == e.results.len()
+    if !same_place { e.rolls = [] }
+    if !same_place { return }
+    for i in 0..old.len() {
+        let before = shown(old[i])
+        let after = shown(e.results[i])
+        if before == after || after == "" { continue }
+        let bled = before.starts_with("-")
+        if !bled && after.starts_with("-") {
+            if e.result_box(i) is .Some(r) { e.out.fx.push(.Wound { x: r.x, y: r.y + r.h / 2.0 }) }
+        }
+        if before == "" || !e.moving { continue }
+        e.rolls.retain({ r => r.line != i })
+        e.rolls.push(Roll { line: i, from: before, t: 0.0 })
+    }
+}
+
+priv fn shown(r: Option<calc.LineResult>) -> str { if r is .Some(v) { v.display.clone() } else { "" } }
+
+/// Lays the note out if anything changed, then keeps the caret in view.
+pub fn Editor.settle(mut e: Editor, c: calc.Calculator) needs { Ink } {
+    let _ = e.parse(c)
+    if e.stale {
+        e.stale = false
+        e.lay_out_now()
+    }
+    if e.autoscroll {
+        e.autoscroll = false
+        let at = e.doc.caret(e.buf.cursor()).at
+        let h = e.view_height()
+        if at.y - AUTOSCROLL_MARGIN < e.scroll {
+            e.scroll = at.y - AUTOSCROLL_MARGIN
+        } else if at.y + at.h + AUTOSCROLL_MARGIN > e.scroll + h {
+            e.scroll = at.y + at.h + AUTOSCROLL_MARGIN - h
+        }
+    }
+    e.scroll = std.f32.clamp(e.scroll, 0.0, e.max_scroll())
+    let at = e.doc.caret(e.buf.cursor()).at
+    e.caret_x.to = at.x
+    e.caret_y.to = at.y
+    e.caret_h.to = at.h
+    if !e.moving || e.caret_h.at == 0.0 { e.land() }
+}
+
+/// Puts everything that glides where it is going.
+pub fn Editor.land(mut e: Editor) {
+    e.caret_x.jump(e.caret_x.to)
+    e.caret_y.jump(e.caret_y.to)
+    e.caret_h.jump(e.caret_h.to)
+    for i in 0..e.doc.lines.len() { e.doc.lines[i].shift = 0.0 }
+    e.rolls = []
+    e.pops = []
+}
+
+priv fn Editor.max_scroll(e: Editor) -> f32 { buffer.max_scroll(e.doc.height, e.view_height()) }
+
+priv fn Editor.lay_out_now(mut e: Editor) needs { Ink } {
+    let width = e.text_width()
+    let page = Page { width, base: e.base, composed: e.buf.marked_range() }
+    if e.focused { page.caret = e.buf.caret_context(e.infos, e.blocks) }
+    let shown_images: Set<str> = Set.new()
+    for i in 0..e.infos.len() {
+        page.results.push(match e.results[i] {
+            .Some(r) => if e.copied == .Some(i) { Option<str>.Some("Copied") } else { Option<str>.Some(r.display.clone()) }
+            .None => Option<str>.None
+        })
+        page.images.push(e.picture_on(i, width))
+        if page.images[i] is .Some(image) { shown_images.insert(image.path.clone()) }
+    }
+    e.buf.set_shown_images(shown_images)
+    let old = std.mem.replace(mut e.doc, DocLayout {})
+    e.doc = lay_out(e.buf, e.infos, e.blocks, page, old)
+    if !e.moving {
+        for i in 0..e.doc.lines.len() { e.doc.lines[i].shift = 0.0 }
+    }
+}
+
+/// The picture line `line` shows, `width` points of column wide at most.
+priv fn Editor.picture_on(e: Editor, line: u64, width: f32) -> Option<ImageBox> {
+    let text = e.buf.line_text(line)
+    let .Some(at) = markdown.image_ref(text) else { return .None }
+    let path = text[at.start..at.end].clone()
+    if !e.pictures.contains(path) { return .None }
+    let px = e.pictures.get(path) ?? buffer.Pixels { width: 1, height: 1 }
+    let held: Option<f32> = if e.drag is .Image { line: l, width: w, .. } && l == line { .Some(w) } else { .None }
+    let chosen: Option<f32> = match held {
+        .Some(w) => .Some(w)
+        .None => if markdown.image_width(text) is .Some(w) { .Some(w.to_f32()) } else { .None }
+    }
+    let size = match chosen {
+        .Some(w) => buffer.image_at_width(px, w, width)
+        .None => buffer.fit_image(px, e.scale, width, e.base * prefs.IMAGE_MAX_HEIGHT)
+    }
+    .Some(ImageBox { path, w: size.width, h: size.height })
+}
+
+/// The pictures the note refers to, to be loaded.
+pub fn Editor.picture_refs(e: Editor) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..e.infos.len() {
+        let text = e.buf.line_text(i)
+        if markdown.image_ref(text) is .Some(at) { out.push(text[at.start..at.end].clone()) }
+    }
+    out
+}
+
+// ---- time --------------------------------------------------------------
+
+/// Moves everything that moves by `dt` seconds.
+pub fn Editor.tick(mut e: Editor, dt: f32) {
+    e.blink += dt
+    e.caret_x.tick(dt)
+    e.caret_y.tick(dt)
+    e.caret_h.tick(dt)
+    let keep = decay(20.0, dt)
+    for i in 0..e.doc.lines.len() {
+        let s = e.doc.lines[i].shift
+        if s != 0.0 { e.doc.lines[i].shift = if std.f32.abs(s) < 0.2 { 0.0 } else { s * keep } }
+    }
+    for i in 0..e.rolls.len() { e.rolls[i].t += dt / 0.34 }
+    e.rolls.retain({ r => r.t < 1.0 })
+    for i in 0..e.pops.len() { e.pops[i].t += dt / 0.36 }
+    e.pops.retain({ p => p.t < 1.0 })
+    if e.copied is .Some(_) {
+        e.copied_for += dt
+        if e.copied_for >= COPIED_S {
+            e.copied = .None
+            e.stale = true
+        }
+    }
+    if e.code_copied is .Some(_) {
+        e.code_copied_for += dt
+        if e.code_copied_for >= COPIED_S { e.code_copied = .None }
+    }
+}
+
+/// Whether something is still on its way, so the next frame differs.
+pub fn Editor.gliding(e: Editor) -> bool {
+    if !e.caret_x.resting() || !e.caret_y.resting() || !e.caret_h.resting() { return true }
+    if !e.rolls.is_empty() || !e.pops.is_empty() { return true }
+    for l in e.doc.lines {
+        if l.shift != 0.0 { return true }
+    }
+    false
+}
+
+/// Seconds until something changes by itself: the caret's blink or "Copied".
+pub fn Editor.next_change(e: Editor) -> f32 {
+    let next = BLINK_S - e.blink % BLINK_S
+    if e.copied is .Some(_) { next = std.f32.min(next, COPIED_S - e.copied_for) }
+    if e.code_copied is .Some(_) { next = std.f32.min(next, COPIED_S - e.code_copied_for) }
+    std.f32.max(next, 0.001)
+}
+
+/// How visible the caret is: it fades rather than flicks.
+pub fn Editor.caret_alpha(e: Editor) -> f32 {
+    if !e.focused { return 0.0 }
+    let phase = (e.blink / BLINK_S) % 2.0
+    if phase < 1.0 { 1.0 } else { 0.0 }
+}
+
+priv fn Editor.wake(mut e: Editor) { e.blink = 0.0 }
+
+// ---- editing -----------------------------------------------------------
+
+/// Runs an edit, and reports what it took away.
+priv fn Editor.edit(mut e: Editor, change: |mut buffer.Buffer| -> ()) {
+    let before = e.buf.version()
+    let had = e.buf.selection()
+    let old_len = e.buf.len()
+    change(mut e.buf)
+    e.goal_x = .None
+    e.autoscroll = true
+    e.wake()
+    if e.buf.version() == before {
+        e.stale = true
+        return
+    }
+    e.stale = true
+    e.out.edited = true
+    let edit = e.buf.last_edit()
+    if edit.removed > edit.inserted && edit.at + edit.removed <= old_len && e.laid_out(old_len) {
+        let from = edit.at + edit.inserted
+        e.report_cut(markdown.Range.new(from, edit.at + edit.removed))
+    }
+    let _ = had
+    let weight: f32 = if edit.removed > 1 { 1.0 } else { 0.45 }
+    e.out.fx.push(.Beat { weight })
+}
+
+/// Whether the layout is of a text `len` bytes long.
+priv fn Editor.laid_out(e: Editor, len: u64) -> bool {
+    let n = e.doc.lines.len()
+    n > 0 && e.doc.starts[n - 1] + e.doc.lines[n - 1].shaped.len() == len
+}
+
+/// Where the old text in `cut` was, row by row.
+priv fn Editor.report_cut(mut e: Editor, cut: markdown.Range) {
+    let (ox, oy) = e.origin()
+    let first = e.doc.line_of(cut.start)
+    let last = e.doc.line_of(cut.end)
+    for i in first..last + 1 {
+        let l = e.doc.lines[i]
+        if l.text_hidden { continue }
+        let start = e.doc.starts[i]
+        let r = markdown.Range.new(
+            std.num.max(cut.start, start) - start,
+            std.num.min(std.num.max(cut.end, start) - start, l.shaped.len()),
+        )
+        for box in l.shaped.range_rects(r, l.row_h) {
+            let at = ui.Rect.new(ox + box.x, oy + l.y + box.y, box.w, box.h)
+            if at.y + at.h > e.view.y && at.y < e.view.y + e.view.h && at.w > 0.5 { e.out.fx.push(.Cut { at }) }
+        }
+    }
+}
+
+/// Moves the caret.
+priv fn Editor.motion(mut e: Editor, move_it: |mut buffer.Buffer| -> ()) {
+    e.goal_x = .None
+    move_it(mut e.buf)
+    e.after_motion()
+}
+
+priv fn Editor.after_motion(mut e: Editor) {
+    e.buf.break_undo_group()
+    e.autoscroll = true
+    e.stale = true
+    e.wake()
+}
+
+pub fn Editor.insert(mut e: Editor, text: view str) { e.edit({ mut b => b.insert(text) }) }
+
+pub fn Editor.paste(mut e: Editor, text: view str) {
+    let clean = buffer.normalize_paste(text)
+    e.buf.break_undo_group()
+    e.edit({ mut b => b.insert(clean) })
+    e.buf.break_undo_group()
+}
+
+pub fn Editor.insert_image(mut e: Editor, relative: view str) {
+    let line = "![](${relative.to_owned()})"
+    e.edit({ mut b => b.insert_line(line) })
+}
+
+/// Text an input method is still composing.
+pub fn Editor.compose(mut e: Editor, text: view str, caret: u64) {
+    if text.is_empty() {
+        let _ = e.buf.cancel_composition()
+        e.stale = true
+        return
+    }
+    let picked = markdown.Range.new(caret, caret)
+    e.buf.replace_and_mark(.None, text, .Some(picked))
+    e.stale = true
+    e.autoscroll = true
+    e.wake()
+}
+
+/// Text from the keyboard or an input method, which ends a composition.
+pub fn Editor.commit(mut e: Editor, text: view str) { e.edit({ mut b => b.replace_text(.None, text) }) }
+
+/// Runs a formatting or task command. `false` for one that is not the editor's.
+pub fn Editor.run(mut e: Editor, action: prefs.Action) -> bool {
+    match action {
+        .Bold => e.edit({ mut b => b.toggle_inline(.Bold) })
+        .Italic => e.edit({ mut b => b.toggle_inline(.Italic) })
+        .Strike => e.edit({ mut b => b.toggle_inline(.Strike) })
+        .Code => e.edit({ mut b => b.toggle_inline(.Code) })
+        .Link => e.edit({ mut b => b.insert_link() })
+        .Heading1 => e.edit({ mut b => b.toggle_block(.Heading(1)) })
+        .Heading2 => e.edit({ mut b => b.toggle_block(.Heading(2)) })
+        .Heading3 => e.edit({ mut b => b.toggle_block(.Heading(3)) })
+        .BodyText => e.edit({ mut b => b.clear_heading() })
+        .BulletList => e.edit({ mut b => b.toggle_block(.Bullet) })
+        .OrderedList => e.edit({ mut b => b.toggle_block(.Ordered) })
+        .TaskList => e.edit({ mut b => b.toggle_block(.Task) })
+        .Quote => e.edit({ mut b => b.toggle_block(.Quote) })
+        .CodeBlock => e.edit({ mut b => b.toggle_code_block() })
+        .ToggleTask => e.toggle_task(e.buf.line_of(e.buf.cursor()))
+        _ => return false
+    }
+    true
+}
+
+/// Checks or unchecks the task on `line`.
+pub fn Editor.toggle_task(mut e: Editor, line: u64) {
+    let done = line < e.infos.len() && e.infos[line].kind is .Task { checked: true }
+    if !e.buf.toggle_task(line) { return }
+    e.stale = true
+    e.wake()
+    e.out.edited = true
+    e.pops.retain({ p => p.line != line })
+    if e.moving { e.pops.push(Pop { line, t: 0.0 }) }
+    if done || line >= e.doc.lines.len() { return }
+    let (ox, oy) = e.origin()
+    let l = e.doc.lines[line]
+    let end = l.shaped.x_in_row(l.shaped.row_range(0).end, 0)
+    e.out.fx.push(.Slash { x0: ox + l.shaped.marker_x, x1: ox + std.f32.max(end, l.shaped.indent + 24.0), y: oy + l.y + l.row_h * 0.55 })
+}
+
+/// A key the text itself answers. `false` leaves it to the window.
+pub fn Editor.key(mut e: Editor, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let shift = mods.shift
+    match key {
+        .Left => if mods.cmd {
+            e.row_edge(false, shift)
+        } else if mods.opt {
+            e.motion({ mut b => b.move_word_left(shift) })
+        } else {
+            e.motion({ mut b => b.move_left(shift) })
+        }
+        .Right => if mods.cmd {
+            e.row_edge(true, shift)
+        } else if mods.opt {
+            e.motion({ mut b => b.move_word_right(shift) })
+        } else {
+            e.motion({ mut b => b.move_right(shift) })
+        }
+        .Up => if mods.cmd { e.motion({ mut b => b.move_doc_start(shift) }) } else { e.vertical(false, shift) }
+        .Down => if mods.cmd { e.motion({ mut b => b.move_doc_end(shift) }) } else { e.vertical(true, shift) }
+        .Home => e.row_edge(false, shift)
+        .End => e.row_edge(true, shift)
+        .PageUp => e.page(false)
+        .PageDown => e.page(true)
+        .Enter => {
+            if mods.cmd || mods.ctrl || mods.opt { return false }
+            e.edit({ mut b => b.newline() })
+        }
+        .Tab => if shift { e.edit({ mut b => b.outdent() }) } else { e.edit({ mut b => b.indent() }) }
+        .Space => {
+            if mods.cmd || mods.ctrl { return false }
+            e.commit(" ")
+        }
+        .Backspace => {
+            if mods.cmd && shift { return false }
+            if mods.cmd {
+                e.edit({ mut b => b.delete_to_line_start() })
+            } else if mods.opt {
+                e.edit({ mut b => b.delete_word_backward() })
+            } else {
+                e.edit({ mut b => b.backspace() })
+            }
+        }
+        .Delete => e.edit({ mut b => b.delete_forward() })
+        .Char { ch } => return e.chord(ch, mods)
+        _ => return false
+    }
+    true
+}
+
+priv fn Editor.chord(mut e: Editor, ch: u32, mods: ui.Mods) -> bool {
+    let c = if ch >= 65 && ch <= 90 { ch + 32 } else { ch }
+    if mods.ctrl && !mods.cmd && !mods.opt {
+        match c {
+            97 => e.row_edge(false, mods.shift)
+            101 => e.row_edge(true, mods.shift)
+            100 => e.edit({ mut b => b.delete_forward() })
+            _ => return false
+        }
+        return true
+    }
+    if !mods.cmd || mods.opt || mods.ctrl { return false }
+    match c {
+        97 => {
+            e.buf.select_all()
+            e.stale = true
+            e.wake()
+        }
+        99 => e.copy_selection()
+        120 => {
+            if mods.shift { return false }
+            e.copy_selection()
+            if e.buf.has_selection() { e.edit({ mut b => b.backspace() }) }
+        }
+        122 => {
+            let back = !mods.shift
+            e.edit({ mut b =>
+                let _ = if back { b.undo() } else { b.redo() }
+            })
+        }
+        _ => return false
+    }
+    true
+}
+
+pub fn Editor.copy_selection(mut e: Editor) {
+    if e.buf.has_selection() { e.out.copied = .Some(e.buf.selected_text().to_owned()) }
+}
+
+priv fn Editor.vertical(mut e: Editor, down: bool, extend: bool) {
+    let sel = e.buf.selection()
+    let from = if extend || sel.is_empty() { e.buf.cursor() } else if down { sel.end } else { sel.start }
+    let spot = e.doc.caret(from)
+    let goal = e.goal_x ?? spot.at.x
+    let to = if down {
+        if spot.row + 1 < e.doc.rows(spot.line) {
+            e.doc.offset_in(spot.line, spot.row + 1, goal)
+        } else if spot.line + 1 < e.doc.lines.len() {
+            e.doc.offset_in(spot.line + 1, 0, goal)
+        } else {
+            e.buf.len()
+        }
+    } else if spot.row > 0 {
+        e.doc.offset_in(spot.line, spot.row - 1, goal)
+    } else if spot.line > 0 {
+        e.doc.offset_in(spot.line - 1, e.doc.rows(spot.line - 1) - 1, goal)
+    } else {
+        0
+    }
+    e.buf.move_to(to, extend)
+    e.after_motion()
+    e.goal_x = .Some(goal)
+}
+
+priv fn Editor.row_edge(mut e: Editor, end: bool, extend: bool) {
+    let spot = e.doc.caret(e.buf.cursor())
+    let l = e.doc.lines[spot.line]
+    let range = l.shaped.row_range(spot.row)
+    let index = if l.image is .Some(_) {
+        if end { l.shaped.len() } else { 0 }
+    } else if !end {
+        range.start
+    } else {
+        l.shaped.index_at(spot.row, 1e9)
+    }
+    let to = e.doc.starts[spot.line] + index
+    e.motion({ mut b => b.move_to(to, extend) })
+}
+
+priv fn Editor.page(mut e: Editor, down: bool) {
+    let by = e.view_height() * 0.9
+    e.scroll = std.f32.clamp(e.scroll + (if down { by } else { - by }), 0.0, e.max_scroll())
+}
+
+/// Scrolls by `dy` points. `false` at the end of the note.
+pub fn Editor.wheel(mut e: Editor, dy: f32) -> bool {
+    let to = std.f32.clamp(e.scroll - dy, 0.0, e.max_scroll())
+    if to == e.scroll { return false }
+    e.scroll = to
+    true
+}
+
+// ---- the pointer -------------------------------------------------------
+
+/// A press on the text itself.
+pub fn Editor.press(mut e: Editor, x: f32, y: f32, clicks: u32, extend: bool) {
+    e.buf.break_undo_group()
+    e.goal_x = .None
+    let before = e.buf.selection()
+    let at = e.offset_at(x, y)
+    if clicks <= 1 {
+        e.buf.move_to(at, extend)
+        e.drag = .Char
+    } else if clicks == 2 {
+        let word = match e.buf.block_line(at) {
+            .Some(line) => e.buf.line_range(line)
+            .None => e.buf.word_range_at(at)
+        }
+        e.buf.set_selection(word.start, word.end)
+        e.drag = .Word { origin: word }
+    } else {
+        let line = e.buf.full_line_range(e.buf.line_of(at))
+        e.buf.set_selection(line.start, line.end)
+        e.drag = .Line { origin: line }
+    }
+    e.wake()
+    e.stale = true
+    if e.buf.selection() != before { e.autoscroll = true }
+}
+
+pub fn Editor.grab_item(mut e: Editor, line: u64, x: f32, y: f32) {
+    let (ox, oy) = e.origin()
+    e.drag = .Item { line, grab_x: x - ox, grab_y: y - oy - e.doc.lines[line].y, x, y, drop: .None }
+}
+
+pub fn Editor.grab_image(mut e: Editor, line: u64) {
+    if e.doc.lines[line].image is .Some(image) { e.drag = .Image { line, start: image.w, width: image.w } }
+}
+
+/// The pointer moved with the button held.
+pub fn Editor.drag_to(mut e: Editor, x: f32, y: f32) {
+    let at = e.offset_at(x, y)
+    match e.drag {
+        .None => return
+        .Char => e.buf.move_to(at, true)
+        .Word { origin } => {
+            let word = e.buf.word_range_at(at)
+            e.buf.extend_by_unit(origin, word)
+        }
+        .Line { origin } => {
+            let line = e.buf.full_line_range(e.buf.line_of(at))
+            e.buf.extend_by_unit(origin, line)
+        }
+        .Item { line, grab_x, grab_y, .. } => {
+            let drop = e.drop_for(line, x, y)
+            e.drag = .Item { line, grab_x, grab_y, x, y, drop }
+            return
+        }
+        .Image { line, start, .. } => {
+            let (ox, _) = e.origin()
+            let widest = e.text_width()
+            let width = std.f32.round(std.f32.clamp(x - ox, std.f32.min(MIN_IMAGE_WIDTH, widest), widest))
+            e.drag = .Image { line, start, width }
+            e.stale = true
+            return
+        }
+    }
+    e.autoscroll = true
+    e.stale = true
+    e.wake()
+}
+
+pub fn Editor.release(mut e: Editor) {
+    match std.mem.replace(mut e.drag, Drag.None) {
+        .Item { line, drop: .Some(drop), .. } => e.rearrange({ mut b =>
+            let _ = b.move_list_item(line, drop)
+        })
+        .Image { line, start, width } => if width != start {
+            e.rearrange({ mut b =>
+                let _ = b.set_image_width(line, width.to_u32())
+            })
+        }
+        _ => {}
+    }
+    e.stale = true
+}
+
+/// An edit that takes nothing away.
+priv fn Editor.rearrange(mut e: Editor, change: |mut buffer.Buffer| -> ()) {
+    let before = e.buf.version()
+    change(mut e.buf)
+    e.stale = true
+    if e.buf.version() != before { e.out.edited = true }
+}
+
+pub fn Editor.offset_at(e: Editor, x: f32, y: f32) -> u64 {
+    let (ox, oy) = e.origin()
+    e.doc.offset_at(x - ox, y - oy)
+}
+
+priv fn Editor.drop_for(e: Editor, line: u64, x: f32, y: f32) -> Option<buffer.ItemDrop> {
+    let (ox, oy) = e.origin()
+    let local = y - oy
+    if local >= e.doc.height { return e.buf.resolve_drop(line, e.doc.lines.len(), 0.0, false, e.blocks) }
+    let target = e.doc.line_at(std.f32.max(local, 0.0))
+    let l = e.doc.lines[target]
+    let fraction = std.f32.clamp((local - l.y) / std.f32.max(l.height(), 1.0), 0.0, 1.0)
+    e.buf.resolve_drop(line, target, fraction, x > ox + l.shaped.indent, e.blocks)
+}
+
+/// Copies line `line`'s result.
+pub fn Editor.copy_result(mut e: Editor, line: u64) {
+    if line >= e.results.len() { return }
+    let .Some(r) = e.results[line] else { return }
+    e.out.copied = .Some(r.copy.clone())
+    if e.result_box(line) is .Some(at) { e.out.fx.push(.Pop { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0 }) }
+    e.copied = .Some(line)
+    e.copied_for = 0.0
+    e.rolls.retain({ r => r.line != line })
+    e.stale = true
+}
+
+/// Copies the code of the block opened on line `open`.
+pub fn Editor.copy_code(mut e: Editor, open: u64) {
+    for block in e.blocks {
+        if block.open == open {
+            e.out.copied = .Some(e.buf.code_body(block).clone())
+            e.code_copied = .Some(open)
+            e.code_copied_for = 0.0
+            return
+        }
+    }
+}
+
+// ---- places, in window points -------------------------------------------
+
+pub fn Editor.line_top(e: Editor, line: u64) -> f32 {
+    let (_, oy) = e.origin()
+    oy + e.doc.lines[line].y + e.doc.lines[line].shift
+}
+
+pub fn Editor.result_box(e: Editor, line: u64) -> Option<ui.Rect> {
+    if line >= e.doc.lines.len() { return .None }
+    let l = e.doc.lines[line]
+    let .Some(r) = l.result else { return .None }
+    let (ox, _) = e.origin()
+    .Some(ui.Rect.new(ox + e.doc.width - r.w, e.line_top(line), r.w, l.row_h))
+}
+
+pub fn Editor.checkbox(e: Editor, line: u64) -> Option<ui.Rect> {
+    let l = e.doc.lines[line]
+    if !(e.infos[line].kind is .Task { .. }) || !l.shaped.marker_hidden { return .None }
+    let (ox, _) = e.origin()
+    let side = scaled(prefs.CHECKBOX_SIZE, e.base)
+    .Some(ui.Rect.new(ox + l.shaped.marker_x, e.line_top(line) + (l.row_h - side) / 2.0, side, side))
+}
+
+pub fn Editor.grip(e: Editor, line: u64) -> Option<ui.Rect> {
+    if line >= e.doc.lines.len() || !e.doc.lines[line].shaped.marker_hidden { return .None }
+    let l = e.doc.lines[line]
+    let (ox, _) = e.origin()
+    let side = scaled(GRIP, e.base)
+    .Some(ui.Rect.new(ox + l.shaped.marker_x - side - scaled(4.0, e.base), e.line_top(line) + (l.row_h - side) / 2.0, side, side))
+}
+
+pub fn Editor.image_box(e: Editor, line: u64) -> Option<ui.Rect> {
+    if line >= e.doc.lines.len() { return .None }
+    let .Some(image) = e.doc.lines[line].image else { return .None }
+    let (ox, _) = e.origin()
+    .Some(ui.Rect.new(ox, e.line_top(line) + prefs.LIST_ITEM_GAP, image.w, image.h))
+}
+
+/// The dot in a picture's corner that resizes it.
+pub fn Editor.image_handle(e: Editor, line: u64) -> Option<ui.Rect> {
+    let .Some(at) = e.image_box(line) else { return .None }
+    .Some(ui.Rect.new(at.x + at.w - IMAGE_HANDLE - 4.0, at.y + at.h - IMAGE_HANDLE - 4.0, IMAGE_HANDLE, IMAGE_HANDLE))
+}
+
+pub fn Editor.code_box(e: Editor, k: u64) -> ui.Rect {
+    let c = e.doc.code[k]
+    let (ox, oy) = e.origin()
+    let shift = e.doc.lines[c.lines.start].shift
+    ui.Rect.new(ox, oy + c.top + shift, e.doc.width, c.bottom - c.top)
+}
+
+pub fn Editor.code_button(e: Editor, k: u64) -> ui.Rect {
+    let at = e.code_box(k)
+    let inset = scaled(5.0, e.base)
+    let w = e.doc.code[k].copy_w + scaled(14.0, e.base)
+    ui.Rect.new(at.x + at.w - inset - w, at.y + inset, w, scaled(20.0, e.base))
+}
+
+/// The caret where it shows now, in window points.
+pub fn Editor.caret_box(e: Editor) -> ui.Rect {
+    let (ox, oy) = e.origin()
+    ui.Rect.new(ox + e.caret_x.at, oy + e.caret_y.at, 2.0, e.caret_h.at)
+}
+
+/// What the formatting bar shows as active.
+pub fn Editor.format(e: Editor) -> buffer.FormatState {
+    let line = e.buf.line_of(e.buf.cursor())
+    if line >= e.infos.len() { return buffer.FormatState {} }
+    buffer.format_state(e.infos[line], e.buf.cursor() - e.buf.line_range(line).start)
+}
