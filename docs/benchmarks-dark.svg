@@ -2,30 +2,32 @@
 <rect x="0" y="4" width="11" height="11" rx="3" fill="#2f9e7d"/><text x="18" y="14" fill="#f0f6fc">Margin, in Rust</text>
 <rect x="140" y="4" width="11" height="11" rx="3" fill="#d8353a"/><text x="158" y="14" fill="#f0f6fc">Margin Blood, in Blood (dry: with Blood Mode off)</text>
 <text x="0" y="60" fill="#f0f6fc" font-size="14" font-weight="600">Launch to window</text>
-<text x="0" y="87" fill="#9198a1">Margin</text><path d="M72 74h114.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-114.0z" fill="#2f9e7d"/><text x="198.0" y="87" fill="#f0f6fc">172 ms</text>
-<text x="0" y="113" fill="#9198a1">Blood, dry</text><path d="M72 100h94.7a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-94.7z" fill="#d8353a"/><text x="178.7" y="113" fill="#f0f6fc">144 ms</text>
-<text x="0" y="139" fill="#9198a1">Blood</text><path d="M72 126h98.2a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-98.2z" fill="#d8353a"/><text x="182.2" y="139" fill="#f0f6fc">149 ms</text>
+<text x="0" y="87" fill="#9198a1">Margin</text><path d="M72 74h114.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-114.0z" fill="#2f9e7d"/><text x="198.0" y="87" fill="#f0f6fc">341 ms</text>
+<text x="0" y="113" fill="#9198a1">Blood, dry</text><path d="M72 100h70.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-70.0z" fill="#d8353a"/><text x="154.0" y="113" fill="#f0f6fc">214 ms</text>
+<text x="0" y="139" fill="#9198a1">Blood</text><path d="M72 126h71.5a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-71.5z" fill="#d8353a"/><text x="155.5" y="139" fill="#f0f6fc">219 ms</text>
 <path d="M71.5 70v78" stroke="#3d444d"/>
 <text x="300" y="60" fill="#f0f6fc" font-size="14" font-weight="600">Memory, note open</text>
-<text x="300" y="87" fill="#9198a1">Margin</text><path d="M372 74h109.1a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-109.1z" fill="#2f9e7d"/><text x="493.1" y="87" fill="#f0f6fc">28 MB</text>
-<text x="300" y="113" fill="#9198a1">Blood, dry</text><path d="M372 100h113.6a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-113.6z" fill="#d8353a"/><text x="497.6" y="113" fill="#f0f6fc">29 MB</text>
-<text x="300" y="139" fill="#9198a1">Blood</text><path d="M372 126h114.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-114.0z" fill="#d8353a"/><text x="498.0" y="139" fill="#f0f6fc">29 MB</text>
+<text x="300" y="87" fill="#9198a1">Margin</text><path d="M372 74h108.4a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-108.4z" fill="#2f9e7d"/><text x="492.4" y="87" fill="#f0f6fc">27 MB</text>
+<text x="300" y="113" fill="#9198a1">Blood, dry</text><path d="M372 100h114.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-114.0z" fill="#d8353a"/><text x="498.0" y="113" fill="#f0f6fc">29 MB</text>
+<text x="300" y="139" fill="#9198a1">Blood</text><path d="M372 126h113.9a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-113.9z" fill="#d8353a"/><text x="497.9" y="139" fill="#f0f6fc">29 MB</text>
 <path d="M371.5 70v78" stroke="#3d444d"/>
 <text x="600" y="60" fill="#f0f6fc" font-size="14" font-weight="600">Download</text>
 <text x="600" y="87" fill="#9198a1">Margin</text><path d="M672 74h114.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-114.0z" fill="#2f9e7d"/><text x="798.0" y="87" fill="#f0f6fc">9.2 MB</text>
-<text x="600" y="113" fill="#9198a1">Blood</text><path d="M672 100h25.3a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-25.3z" fill="#d8353a"/><text x="709.3" y="113" fill="#f0f6fc">2.3 MB</text>
+<text x="600" y="113" fill="#9198a1">Blood</text><path d="M672 100h25.6a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-25.6z" fill="#d8353a"/><text x="709.6" y="113" fill="#f0f6fc">2.3 MB</text>
 <path d="M671.5 70v52" stroke="#3d444d"/>
 <text x="0" y="210" fill="#f0f6fc" font-size="14" font-weight="600">CPU per key typed</text>
-<text x="0" y="237" fill="#9198a1">Margin</text><path d="M72 224h43.6a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-43.6z" fill="#2f9e7d"/><text x="127.6" y="237" fill="#f0f6fc">7.3 ms</text>
-<text x="0" y="263" fill="#9198a1">Blood, dry</text><path d="M72 250h39.5a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-39.5z" fill="#d8353a"/><text x="123.5" y="263" fill="#f0f6fc">6.6 ms</text>
-<text x="0" y="289" fill="#9198a1">Blood</text><path d="M72 276h114.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-114.0z" fill="#d8353a"/><text x="198.0" y="289" fill="#f0f6fc">18.0 ms</text>
+<text x="0" y="237" fill="#9198a1">Margin</text><path d="M72 224h60.9a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-60.9z" fill="#2f9e7d"/><text x="144.9" y="237" fill="#f0f6fc">5.7 ms</text>
+<text x="0" y="263" fill="#9198a1">Blood, dry</text><path d="M72 250h45.2a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-45.2z" fill="#d8353a"/><text x="129.2" y="263" fill="#f0f6fc">4.3 ms</text>
+<text x="0" y="289" fill="#9198a1">Blood</text><path d="M72 276h114.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-114.0z" fill="#d8353a"/><text x="198.0" y="289" fill="#f0f6fc">10.4 ms</text>
 <path d="M71.5 220v78" stroke="#3d444d"/>
 <text x="300" y="210" fill="#f0f6fc" font-size="14" font-weight="600">Math of a note</text>
-<text x="300" y="237" fill="#9198a1">Margin</text><path d="M372 224h80.7a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-80.7z" fill="#2f9e7d"/><text x="464.7" y="237" fill="#f0f6fc">41 µs</text>
-<text x="300" y="263" fill="#9198a1">Blood</text><path d="M372 250h114.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-114.0z" fill="#d8353a"/><text x="498.0" y="263" fill="#f0f6fc">57 µs</text>
-<path d="M371.5 220v52" stroke="#3d444d"/>
+<text x="300" y="237" fill="#9198a1">Margin</text><path d="M372 224h114.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-114.0z" fill="#2f9e7d"/><text x="498.0" y="237" fill="#f0f6fc">55 µs</text>
+<text x="300" y="263" fill="#9198a1">Improved</text><path d="M372 250h85.3a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-85.3z" fill="#2f9e7d"/><text x="469.3" y="263" fill="#f0f6fc">42 µs</text>
+<text x="300" y="289" fill="#9198a1">Blood</text><path d="M372 276h84.9a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-84.9z" fill="#d8353a"/><text x="468.9" y="289" fill="#f0f6fc">41 µs</text>
+<path d="M371.5 220v78" stroke="#3d444d"/>
 <text x="600" y="210" fill="#f0f6fc" font-size="14" font-weight="600">Searching the notes</text>
-<text x="600" y="237" fill="#9198a1">Margin</text><path d="M672 224h114.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-114.0z" fill="#2f9e7d"/><text x="798.0" y="237" fill="#f0f6fc">5.71 ms</text>
-<text x="600" y="263" fill="#9198a1">Blood</text><path d="M672 250h87.5a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-87.5z" fill="#d8353a"/><text x="771.5" y="263" fill="#f0f6fc">4.43 ms</text>
-<path d="M671.5 220v52" stroke="#3d444d"/>
+<text x="600" y="237" fill="#9198a1">Margin</text><path d="M672 224h114.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-114.0z" fill="#2f9e7d"/><text x="798.0" y="237" fill="#f0f6fc">7.81 ms</text>
+<text x="600" y="263" fill="#9198a1">Improved</text><path d="M672 250h101.5a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-101.5z" fill="#2f9e7d"/><text x="785.5" y="263" fill="#f0f6fc">6.99 ms</text>
+<text x="600" y="289" fill="#9198a1">Blood</text><path d="M672 276h79.3a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-79.3z" fill="#d8353a"/><text x="763.3" y="289" fill="#f0f6fc">5.52 ms</text>
+<path d="M671.5 220v78" stroke="#3d444d"/>
 </svg>

@@ -5,7 +5,7 @@ import { config } from '../config';
 type Value = { median: number; low: number; high: number; n: number };
 type Result = { label: string; unit: string; places: number; values: Record<string, Value> };
 const all = results as Record<string, Result>;
-const names: Record<string, string> = { rust: 'Margin', calm: 'Blood, dry', blood: 'Blood' };
+const names: Record<string, string> = { rust: 'Margin', tuned: 'Improved', calm: 'Blood, dry', blood: 'Blood' };
 
 const show = (r: Result, v: number) => `${v.toFixed(r.places)} ${r.unit}`.trim();
 const charts = [
@@ -28,7 +28,7 @@ const charts = [
   <div class="wrap">
     <div class="race-head">
       <h2 id="race-title">Rust or Blood</h2>
-      <p>The same note, the same Mac, one app after the other. Shorter is better. “Dry” is Margin Blood with Blood Mode off.</p>
+      <p>The same note, the same Mac, one app after the other. Shorter is better. “Dry” is Margin Blood with Blood Mode off. “Improved” is Margin’s Rust with the ideas found while writing this version.</p>
     </div>
     <ul class="key" aria-hidden="true"><li class="rust">Margin, in Rust</li><li class="blood">Margin Blood, in Blood</li></ul>
     <div class="charts">
@@ -58,7 +58,7 @@ const charts = [
           </tbody>
         </table>
       </div>
-      <p>Margin 0.4.2 against Margin Blood 0.1.0 on a virtual Apple M2 Pro at GitHub. <a href={`${config.sourceRepo}/blob/main/bench/README.md`}>How it was measured</a>.</p>
+      <p>Margin 0.4.2 against Margin Blood 0.1.0 on a virtual Apple M1 at GitHub, three runs. <a href={`${config.sourceRepo}/blob/main/bench/README.md`}>How it was measured</a>.</p>
     </details>
   </div>
 </section>

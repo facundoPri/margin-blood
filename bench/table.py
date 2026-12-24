@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Medians of the raw measurements, for the README and the site.
 
-  bench/table.py DIR    DIR holds the tsv files of a run of the Benchmarks workflow
+  bench/table.py DIR    DIR holds the tsv files of one or more runs of the Benchmarks workflow
 Writes bench/results.json, docs/benchmarks{,-dark}.svg and the table in bench/README.md.
 """
-import json, pathlib, re, statistics, sys
+import decimal, json, pathlib, re, statistics, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 raw = {}
@@ -40,15 +40,19 @@ for metric, label, unit, scale, places in rows:
         print("missing:", metric, file=sys.stderr)
         continue
     results[metric] = {"label": label, "unit": unit, "places": places, "values": {
-        v: {"median": round(statistics.median(n) / scale, places + 1),
-            "low": round(min(n) / scale, places + 1), "high": round(max(n) / scale, places + 1), "n": len(n)}
+        v: {"median": round(statistics.median(n) / scale, places + 3),
+            "low": round(min(n) / scale, places + 3), "high": round(max(n) / scale, places + 3), "n": len(n)}
         for v, n in raw[metric].items()}}
 (root / "bench/results.json").write_text(json.dumps(results, indent=1, ensure_ascii=False) + "\n")
 
+# Rounds halves up, like the site's toFixed.
 def cell(metric, variant):
     r = results[metric]
     v = r["values"].get(variant)
-    return f"{v['median']:.{r['places']}f} {r['unit']}".strip() if v else ""
+    if not v:
+        return ""
+    n = decimal.Decimal(v["median"]).quantize(decimal.Decimal(10) ** -r["places"], decimal.ROUND_HALF_UP)
+    return f"{n} {r['unit']}".strip()
 
 # "tuned" is Margin's Rust with bench/engine/faster.patch; older runs lack it.
 columns = {"rust": "Margin (Rust)", "tuned": "The same, improved", "calm": "Margin Blood, blood off", "blood": "Margin Blood"}

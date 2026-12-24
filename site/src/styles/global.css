@@ -297,7 +297,7 @@ h2 { font-size: clamp(54px, 6vw, 88px); }
 .key { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 44px 0 0; padding: 0; list-style: none; font-size: 16px; }
 .key li { display: flex; align-items: center; gap: 9px; }
 .key li::before { content: ""; width: 12px; height: 12px; border-radius: 3px; background: var(--series); }
-.rust { --series: #2f9e7d; }
+.rust, .tuned { --series: #2f9e7d; }
 .calm, .blood { --series: #a90f1b; }
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 48px 56px; margin-top: 36px; }
 .charts figure { margin: 0; }

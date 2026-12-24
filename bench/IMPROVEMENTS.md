@@ -2,7 +2,7 @@
 
 The first run had Margin's Rust ahead at the math, and Margin Blood spending 18 ms of CPU a key with the blood on. This is what was changed, and whether each change is a better idea in any language or only a repair of this port.
 
-- **Idea**: the published Rust does the same needless work. It is also written for Rust, in [engine/faster.patch](engine/faster.patch), and measured there.
+- **Idea**: the published Rust does the same needless work. It is also written for Rust, in [engine/faster.patch](engine/faster.patch), and measured there. Margin has it in `main` since [#11](https://github.com/facundoPri/margin/pull/11).
 - **Blood**: Margin's Rust already did it well, or has nothing like it. Doing it here gives Blood no head start.
 
 ## The math
@@ -21,14 +21,14 @@ The first run had Margin's Rust ahead at the math, and Margin Blood spending 18 
 
 Nothing was taken away: 12,000 [odd lines](odd.py) get the same answers from the three engines, letter by letter, and [engines.sh](engines.sh) fails if one ever differs.
 
-On the Linux machine used to write this, noisy enough to show only the big differences, reading a note after a key took:
+On a virtual M1, the median of three runs of [the benchmark](README.md), after the improvements:
 
-| | Before | After |
-| --- | ---: | ---: |
-| Rust | 54 µs | 39 µs |
-| Blood | 68 µs | 39 µs |
+| | Rust, published | Rust, improved | Blood |
+| --- | ---: | ---: | ---: |
+| Reading a note after a key | 55 µs | 42 µs | 41 µs |
+| The same, 40 times the note | 2.31 ms | 1.52 ms | 1.67 ms |
 
-These are the best of several runs in turns. **With the same ideas in both, they tie.** The gap was in the code, not in the language.
+**With the same ideas in both, they tie.** Before them, Blood took 40% longer than the published Rust. The gap was in the code, not in the language.
 
 ## The app
 
@@ -40,4 +40,4 @@ These are the best of several runs in turns. **With the same ideas in both, they
 | Draw the pulse at 60 frames a second on clean glass; running blood keeps the full rate | Blood | Has no blood |
 | Don't simulate an empty film: only the pulse is drawn | Blood | Has no blood |
 
-Nine pictures of the same two scripts, before and after all of it, are the same but for 6 pixels of one of them, off by 1 in 255. On Linux the app's own work for a frame that only beats went from about 60 to 9 µs, and the main thread's from about 640 to 530. What that does to the CPU per key on a Mac has to be measured on a Mac.
+Nine pictures of the same two scripts, before and after all of it, are the same but for 6 pixels of one of them, off by 1 in 255. On Linux the app's own work for a frame that only beats went from about 60 to 9 µs, and the main thread's from about 640 to 530. On a Mac, the CPU per key with the blood on went from 2.5 times Margin's to 1.8 times, and with the blood off from 0.9 to 0.8. The two runs were on different machines, so only the ratios compare.
