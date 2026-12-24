@@ -17,18 +17,18 @@ struct ClearColor { r: f64 = 0.0, g: f64 = 0.0, b: f64 = 0.0, a: f64 = 0.0 }
 
 @target(os: "macos")
 pub extern service Mtl {
-    fn system_device() -> cocoa.Obj = "MTLCreateSystemDefaultDevice";
+    fn system_device() -> Option<cocoa.Obj> = "MTLCreateSystemDefaultDevice";
     // Device
-    @objc("newCommandQueue") fn new_queue(device: cocoa.Obj) -> cocoa.Obj;
+    @objc("newCommandQueue") fn new_queue(device: cocoa.Obj) -> Option<cocoa.Obj>;
     @objc("hasUnifiedMemory") fn unified(device: cocoa.Obj) -> u8;
-    @objc("newBufferWithLength:options:") fn new_buffer(device: cocoa.Obj, n: u64, options: u64) -> cocoa.Obj;
-    @objc("newBufferWithBytes:length:options:") fn new_drops(device: cocoa.Obj, @ptr drops: [Drop], n: u64, options: u64) -> cocoa.Obj;
-    @objc("newBufferWithBytes:length:options:") fn new_bytes(device: cocoa.Obj, @ptr bytes: [u8], n: u64, options: u64) -> cocoa.Obj;
-    @objc("newTextureWithDescriptor:") fn new_texture(device: cocoa.Obj, d: cocoa.Obj) -> cocoa.Obj;
-    @objc("newLibraryWithSource:options:error:") fn new_library(device: cocoa.Obj, source: cocoa.Obj, options: cocoa.Obj, mut error: cocoa.Obj) -> cocoa.Obj;
-    @objc("newComputePipelineStateWithFunction:error:") fn new_compute(device: cocoa.Obj, f: cocoa.Obj, mut error: cocoa.Obj) -> cocoa.Obj;
-    @objc("newRenderPipelineStateWithDescriptor:error:") fn new_render(device: cocoa.Obj, d: cocoa.Obj, mut error: cocoa.Obj) -> cocoa.Obj;
-    @objc("newSamplerStateWithDescriptor:") fn new_sampler(device: cocoa.Obj, d: cocoa.Obj) -> cocoa.Obj;
+    @objc("newBufferWithLength:options:") fn new_buffer(device: cocoa.Obj, n: u64, options: u64) -> Option<cocoa.Obj>;
+    @objc("newBufferWithBytes:length:options:") fn new_drops(device: cocoa.Obj, @ptr drops: [Drop], n: u64, options: u64) -> Option<cocoa.Obj>;
+    @objc("newBufferWithBytes:length:options:") fn new_bytes(device: cocoa.Obj, @ptr bytes: [u8], n: u64, options: u64) -> Option<cocoa.Obj>;
+    @objc("newTextureWithDescriptor:") fn new_texture(device: cocoa.Obj, d: cocoa.Obj) -> Option<cocoa.Obj>;
+    @objc("newLibraryWithSource:options:error:") fn new_library(device: cocoa.Obj, source: cocoa.Obj, options: cocoa.Obj, mut error: Option<cocoa.Obj>) -> Option<cocoa.Obj>;
+    @objc("newComputePipelineStateWithFunction:error:") fn new_compute(device: cocoa.Obj, f: cocoa.Obj, mut error: Option<cocoa.Obj>) -> Option<cocoa.Obj>;
+    @objc("newRenderPipelineStateWithDescriptor:error:") fn new_render(device: cocoa.Obj, d: cocoa.Obj, mut error: Option<cocoa.Obj>) -> Option<cocoa.Obj>;
+    @objc("newSamplerStateWithDescriptor:") fn new_sampler(device: cocoa.Obj, d: cocoa.Obj) -> Option<cocoa.Obj>;
     // Descriptors
     @objc_class("MTLTextureDescriptor") fn texture_descriptor() -> cocoa.Obj;
     @objc_class("MTLCompileOptions") fn compile_options() -> cocoa.Obj;
@@ -57,9 +57,9 @@ pub extern service Mtl {
     @objc("setSourceAlphaBlendFactor:") fn set_source_alpha(a: cocoa.Obj, factor: u64);
     @objc("setDestinationRGBBlendFactor:") fn set_dest(a: cocoa.Obj, factor: u64);
     @objc("setDestinationAlphaBlendFactor:") fn set_dest_alpha(a: cocoa.Obj, factor: u64);
-    @objc("newFunctionWithName:") fn new_function(library: cocoa.Obj, name: cocoa.Obj) -> cocoa.Obj;
+    @objc("newFunctionWithName:") fn new_function(library: cocoa.Obj, name: cocoa.Obj) -> Option<cocoa.Obj>;
     // Resources
-    @objc("newTextureViewWithPixelFormat:") fn new_view(texture: cocoa.Obj, format: u64) -> cocoa.Obj;
+    @objc("newTextureViewWithPixelFormat:") fn new_view(texture: cocoa.Obj, format: u64) -> Option<cocoa.Obj>;
     @objc("replaceRegion:mipmapLevel:withBytes:bytesPerRow:") fn replace(texture: cocoa.Obj, move where_: Region, level: u64, @ptr bytes: [u8], row: u64);
     @objc("contents") fn contents(buffer: cocoa.Obj) -> cocoa.Obj;
     // Commands
@@ -67,7 +67,7 @@ pub extern service Mtl {
     @objc("commit") fn commit(c: cocoa.Obj);
     @objc("waitUntilCompleted") fn wait(c: cocoa.Obj);
     @objc("status") fn status(c: cocoa.Obj) -> u64;
-    @objc("error") fn error_of(c: cocoa.Obj) -> cocoa.Obj;
+    @objc("error") fn error_of(c: cocoa.Obj) -> Option<cocoa.Obj>;
     @objc("renderCommandEncoderWithDescriptor:") fn render(c: cocoa.Obj, d: cocoa.Obj) -> cocoa.Obj;
     @objc("computeCommandEncoder") fn compute(c: cocoa.Obj) -> cocoa.Obj;
     @objc("blitCommandEncoder") fn blit(c: cocoa.Obj) -> cocoa.Obj;
@@ -129,175 +129,185 @@ const LEVEL_BYTES: u64 = 8
 /// The window samples one of these while the next frame is drawn into another.
 const TARGETS: u64 = 3
 
-const KERNELS: [str; 3] = ["drops", "flow", "pool"]
-const VERTEX: [str; 3] = ["stamp_vs", "air_vs", "full_vs"]
-const FRAGMENT: [str; 3] = ["stamp_fs", "air_fs", "shade_fs"]
-const FORMATS: [u64; 3] = [RGBA16F, R16F, RGBA8]
 const STAMP: u64 = 0
 const AIR: u64 = 1
 const SHADE: u64 = 2
 
-/// What of the simulation lives as long as the window.
+/// The simulation's objects, and where it is in its rings.
+@derive(Copy)
 pub struct Metal {
-    device: cocoa.Obj = cocoa.nil()
-    queue: cocoa.Obj = cocoa.nil()
-    kernels: [cocoa.Obj; 3] = [cocoa.nil(); 3]
-    pipes: [cocoa.Obj; 3] = [cocoa.nil(); 3]
-    sampler: cocoa.Obj = cocoa.nil()
-    drops: cocoa.Obj = cocoa.nil()
-    sized: Sized = Sized {}
-    pending: Vec<Drop> = []
-    letters: Vec<u8> = []
+    device: cocoa.Obj
+    queue: cocoa.Obj
+    kernels: [cocoa.Obj; 3]
+    pipes: [cocoa.Obj; 3]
+    sampler: cocoa.Obj
+    drops: cocoa.Obj
     /// Where the next droplet goes in the ring.
     next: u64 = 0
+    sized: Sized
 }
 
 /// What is made again when the window's size changes.
 @derive(Copy)
 struct Sized {
-    w: u64 = 0
-    h: u64 = 0
-    tw: u64 = 0
-    th: u64 = 0
-    film: [cocoa.Obj; 2] = [cocoa.nil(); 2]
-    level: [cocoa.Obj; 2] = [cocoa.nil(); 2]
-    solid: cocoa.Obj = cocoa.nil()
-    air: cocoa.Obj = cocoa.nil()
-    target: [cocoa.Obj; 3] = [cocoa.nil(); 3]
+    w: u64
+    h: u64
+    tw: u64
+    th: u64
+    film: [cocoa.Obj; 2]
+    level: [cocoa.Obj; 2]
+    solid: cocoa.Obj
+    air: cocoa.Obj
+    target: [cocoa.Obj; 3]
     /// `target` seen as sRGB, for the window.
-    shown: [cocoa.Obj; 3] = [cocoa.nil(); 3]
+    shown: [cocoa.Obj; 3]
     /// The commands that last drew each target.
-    run: [cocoa.Obj; 3] = [cocoa.nil(); 3]
+    run: [Option<cocoa.Obj>; 3] = [.None; 3]
     /// The film and pool to read from; the other one is written.
     at: u64 = 0
     /// The target to draw next.
     turn: u64 = 0
 }
 
-fn Metal.close(mut m: Metal) needs { cocoa.Objc, Mtl } {
-    m.sized.wait()
+@derive(Show)
+struct Refused { why: str }
+
+fn Metal.close(m: Metal) needs { cocoa.Objc, Mtl } {
+    if m.sized.run[m.sized.latest()] is .Some(last) { Mtl.wait(last) }
     m.sized.drop()
-    for i in 0..3 {
-        cocoa.drop(mut m.kernels[i])
-        cocoa.drop(mut m.pipes[i])
-    }
-    cocoa.drop(mut m.sampler)
-    cocoa.drop(mut m.drops)
-    cocoa.drop(mut m.queue)
-    cocoa.drop(mut m.device)
+    cocoa.drop_all(m.kernels)
+    cocoa.drop_all(m.pipes)
+    cocoa.drop_all([m.sampler, m.drops, m.queue, m.device])
 }
 
-fn Sized.drop(mut s: Sized) needs { cocoa.Objc } {
-    for i in 0..2 {
-        cocoa.drop(mut s.film[i])
-        cocoa.drop(mut s.level[i])
-    }
-    cocoa.drop(mut s.solid)
-    cocoa.drop(mut s.air)
-    for i in 0..TARGETS {
-        cocoa.drop(mut s.shown[i])
-        cocoa.drop(mut s.target[i])
-        cocoa.drop(mut s.run[i])
-    }
+fn Sized.drop(s: Sized) needs { cocoa.Objc } {
+    cocoa.drop_all(s.film)
+    cocoa.drop_all(s.level)
+    cocoa.drop_all([s.solid, s.air])
+    cocoa.drop_all(s.shown)
+    cocoa.drop_all(s.target)
+    for i in 0..TARGETS { if s.run[i] is .Some(c) { cocoa.drop(c) } }
 }
 
 /// The target drawn last.
 fn Sized.latest(s: Sized) -> u64 { (s.turn + TARGETS - 1) % TARGETS }
 
-fn Sized.wait(s: Sized) needs { Mtl } {
-    let last = s.run[s.latest()]
-    if !last.is_nil() { Mtl.wait(last) }
-}
-
 // ---- making it -------------------------------------------------------------------------------------
 
-/// Makes everything, or says what could not be made.
-fn Metal.open(mut m: Metal, w: u64, h: u64, tw: u64, th: u64) -> Option<str> needs { cocoa.Objc, Mtl } {
-    // The same device as the window's: a texture cannot cross devices.
-    m.device = Mtl.system_device()
-    if m.device.is_nil() { return .Some("no Metal device") }
-    m.queue = Mtl.new_queue(m.device)
-    if m.queue.is_nil() { return .Some("no Metal queue") }
-    if m.make_pipes() is .Some(problem) { return .Some(problem) }
-    let .Some(sized) = make_sized(m.device, w, h, tw, th) else { return .Some("out of texture memory") }
-    m.sized = sized
-    m.clear()
-    .None
+/// Notes `o` as made, to be dropped if what comes after it fails.
+fn made(o: Option<cocoa.Obj>, what: view str, error: Option<cocoa.Obj>, mut all: Vec<cocoa.Obj>) -> cocoa.Obj needs { cocoa.Objc } fails { Refused } {
+    let .Some(o) = o else { fail Refused { why: if error is .Some(_) { "$what: ${cocoa.why(error)}" } else { "no $what" } } }
+    all.push(o)
+    o
 }
 
-fn Metal.make_pipes(mut m: Metal) -> Option<str> needs { cocoa.Objc, Mtl } {
-    let error = cocoa.nil()
+/// Makes everything, or says what could not be made.
+fn make_metal(w: u64, h: u64, tw: u64, th: u64) -> Metal needs { cocoa.Objc, Mtl } fails { Refused } {
+    let all: Vec<cocoa.Obj> = []
+    match try try_metal(w, h, tw, th, mut all) {
+        .Ok(m) => {
+            m.empty()
+            m
+        }
+        .Err(e) => {
+            cocoa.drop_all(all)
+            fail e
+        }
+    }
+}
+
+fn try_metal(w: u64, h: u64, tw: u64, th: u64, mut all: Vec<cocoa.Obj>) -> Metal needs { cocoa.Objc, Mtl } fails { Refused } {
+    // The same device as the window's: a texture cannot cross devices.
+    let device = made(Mtl.system_device(), "Metal device", .None, mut all)?
+    let queue = made(Mtl.new_queue(device), "Metal queue", .None, mut all)?
+    let error: Option<cocoa.Obj> = .None
     let options = cocoa.Objc.autorelease(Mtl.new(Mtl.compile_options()))
     Mtl.set_language(options, METAL_2_4)
-    let library = Mtl.new_library(m.device, cocoa.string(METAL), options, mut error)
-    if library.is_nil() { return .Some("shader: ${cocoa.why(error)}") }
-    defer cocoa.Objc.release(library)
-    for i in 0..3 {
-        let f = Mtl.new_function(library, cocoa.string(KERNELS[i]))
-        if !f.is_nil() { m.kernels[i] = Mtl.new_compute(m.device, f, mut error) }
-        cocoa.drop(mut f)
-        if m.kernels[i].is_nil() { return .Some("${KERNELS[i]}: ${cocoa.why(error)}") }
+    let .Some(library) = Mtl.new_library(device, cocoa.string(METAL), options, mut error) else {
+        fail Refused { why: "shader: ${cocoa.why(error)}" }
     }
-    for i in 0..3 {
-        let vertex = Mtl.new_function(library, cocoa.string(VERTEX[i]))
-        let fragment = Mtl.new_function(library, cocoa.string(FRAGMENT[i]))
-        let d = cocoa.Objc.autorelease(Mtl.new(Mtl.render_descriptor()))
-        Mtl.set_vertex(d, vertex)
-        Mtl.set_fragment(d, fragment)
-        let color = Mtl.at(Mtl.colors(d), 0)
-        Mtl.set_format(color, FORMATS[i])
-        if i != SHADE {
-            // Droplets add up. 1 is "one".
-            Mtl.set_blending(color, true)
-            Mtl.set_source(color, 1)
-            Mtl.set_source_alpha(color, 1)
-            Mtl.set_dest(color, 1)
-            Mtl.set_dest_alpha(color, 1)
-        }
-        if !vertex.is_nil() && !fragment.is_nil() { m.pipes[i] = Mtl.new_render(m.device, d, mut error) }
-        cocoa.drop(mut vertex)
-        cocoa.drop(mut fragment)
-        if m.pipes[i].is_nil() { return .Some("${FRAGMENT[i]}: ${cocoa.why(error)}") }
-    }
+    let _ = cocoa.Objc.autorelease(library)
+    let kernels = [
+        make_kernel(device, library, "drops", mut all)?,
+        make_kernel(device, library, "flow", mut all)?,
+        make_kernel(device, library, "pool", mut all)?,
+    ]
+    let pipes = [
+        make_pipe(device, library, "stamp_vs", "stamp_fs", RGBA16F, true, mut all)?,
+        make_pipe(device, library, "air_vs", "air_fs", R16F, true, mut all)?,
+        make_pipe(device, library, "full_vs", "shade_fs", RGBA8, false, mut all)?,
+    ]
     let d = cocoa.Objc.autorelease(Mtl.new(Mtl.sampler_descriptor()))
+    // 1 is "linear".
     Mtl.set_min(d, 1)
     Mtl.set_mag(d, 1)
-    m.sampler = Mtl.new_sampler(m.device, d)
-    m.drops = Mtl.new_buffer(m.device, DROPS * DROP_BYTES, PRIVATE_BUFFER)
-    if m.sampler.is_nil() || m.drops.is_nil() { .Some("out of memory") } else { .None }
+    let sampler = made(Mtl.new_sampler(device, d), "sampler", .None, mut all)?
+    let drops = made(Mtl.new_buffer(device, DROPS * DROP_BYTES, PRIVATE_BUFFER), "room for droplets", .None, mut all)?
+    Metal { device, queue, kernels, pipes, sampler, drops, sized: try_sized(device, w, h, tw, th, mut all)? }
 }
 
-fn make_texture(device: cocoa.Obj, w: u64, h: u64, format: u64, usage: u64, mode: u64) -> cocoa.Obj needs { Mtl } {
+fn make_function(library: cocoa.Obj, name: view str) -> cocoa.Obj needs { cocoa.Objc, Mtl } fails { Refused } {
+    let .Some(f) = Mtl.new_function(library, cocoa.string(name)) else { fail Refused { why: "no $name in the shader" } }
+    cocoa.Objc.autorelease(f)
+}
+
+fn make_kernel(device: cocoa.Obj, library: cocoa.Obj, name: view str, mut all: Vec<cocoa.Obj>) -> cocoa.Obj needs { cocoa.Objc, Mtl } fails { Refused } {
+    let error: Option<cocoa.Obj> = .None
+    let pipe = Mtl.new_compute(device, make_function(library, name)?, mut error)
+    made(pipe, name, error, mut all)?
+}
+
+/// `adds`: what is drawn adds to what is there.
+fn make_pipe(device: cocoa.Obj, library: cocoa.Obj, vertex: view str, fragment: view str, format: u64, adds: bool, mut all: Vec<cocoa.Obj>) -> cocoa.Obj needs { cocoa.Objc, Mtl } fails { Refused } {
+    let d = cocoa.Objc.autorelease(Mtl.new(Mtl.render_descriptor()))
+    Mtl.set_vertex(d, make_function(library, vertex)?)
+    Mtl.set_fragment(d, make_function(library, fragment)?)
+    let color = Mtl.at(Mtl.colors(d), 0)
+    Mtl.set_format(color, format)
+    if adds {
+        // 1 is "one".
+        Mtl.set_blending(color, true)
+        Mtl.set_source(color, 1)
+        Mtl.set_source_alpha(color, 1)
+        Mtl.set_dest(color, 1)
+        Mtl.set_dest_alpha(color, 1)
+    }
+    let error: Option<cocoa.Obj> = .None
+    let pipe = Mtl.new_render(device, d, mut error)
+    made(pipe, fragment, error, mut all)?
+}
+
+fn make_texture(device: cocoa.Obj, w: u64, h: u64, format: u64, usage: u64, mode: u64, mut all: Vec<cocoa.Obj>) -> cocoa.Obj needs { cocoa.Objc, Mtl } fails { Refused } {
     let d = Mtl.texture_2d(Mtl.texture_descriptor(), format, w, h, false)
     Mtl.set_usage(d, usage)
     Mtl.set_storage(d, mode)
-    Mtl.new_texture(device, d)
+    made(Mtl.new_texture(device, d), "texture memory", .None, mut all)?
 }
 
-fn make_sized(device: cocoa.Obj, w: u64, h: u64, tw: u64, th: u64) -> Option<Sized> needs { cocoa.Objc, Mtl } {
-    let s = Sized { w, h, tw, th }
-    let ok = true
-    for i in 0..2 {
-        s.film[i] = make_texture(device, w, h, RGBA16F, TO_READ | TO_WRITE | TO_DRAW, PRIVATE)
-        s.level[i] = Mtl.new_buffer(device, w * LEVEL_BYTES, PRIVATE_BUFFER)
-        ok = ok && !s.film[i].is_nil() && !s.level[i].is_nil()
-    }
-    s.solid = make_texture(device, w, h, R8, TO_READ, if Mtl.unified(device) != 0 { SHARED } else { MANAGED })
-    s.air = make_texture(device, w, h, R16F, TO_READ | TO_DRAW, PRIVATE)
-    ok = ok && !s.solid.is_nil() && !s.air.is_nil()
-    for i in 0..TARGETS {
-        s.target[i] = make_texture(device, tw, th, RGBA8, TO_READ | TO_DRAW | TO_VIEW, PRIVATE)
-        // The shader writes sRGB values; the window samples expecting them decoded.
-        if !s.target[i].is_nil() { s.shown[i] = Mtl.new_view(s.target[i], RGBA8_SRGB) }
-        ok = ok && !s.shown[i].is_nil()
-    }
-    if !ok {
-        s.drop()
-        return .None
-    }
+fn try_sized(device: cocoa.Obj, w: u64, h: u64, tw: u64, th: u64, mut all: Vec<cocoa.Obj>) -> Sized needs { cocoa.Objc, Mtl } fails { Refused } {
+    let film_use: u64 = TO_READ | TO_WRITE | TO_DRAW
+    let drawn_use: u64 = TO_READ | TO_DRAW | TO_VIEW
+    let film = [make_texture(device, w, h, RGBA16F, film_use, PRIVATE, mut all)?, make_texture(device, w, h, RGBA16F, film_use, PRIVATE, mut all)?]
+    let level = [
+        made(Mtl.new_buffer(device, w * LEVEL_BYTES, PRIVATE_BUFFER), "room for the pool", .None, mut all)?,
+        made(Mtl.new_buffer(device, w * LEVEL_BYTES, PRIVATE_BUFFER), "room for the pool", .None, mut all)?,
+    ]
+    let solid = make_texture(device, w, h, R8, TO_READ, if Mtl.unified(device) != 0 { SHARED } else { MANAGED }, mut all)?
+    let air = make_texture(device, w, h, R16F, TO_READ | TO_DRAW, PRIVATE, mut all)?
+    let target = [
+        make_texture(device, tw, th, RGBA8, drawn_use, PRIVATE, mut all)?,
+        make_texture(device, tw, th, RGBA8, drawn_use, PRIVATE, mut all)?,
+        make_texture(device, tw, th, RGBA8, drawn_use, PRIVATE, mut all)?,
+    ]
+    // The shader writes sRGB values; the window samples expecting them decoded.
+    let shown = [
+        made(Mtl.new_view(target[0], RGBA8_SRGB), "sRGB view", .None, mut all)?,
+        made(Mtl.new_view(target[1], RGBA8_SRGB), "sRGB view", .None, mut all)?,
+        made(Mtl.new_view(target[2], RGBA8_SRGB), "sRGB view", .None, mut all)?,
+    ]
     let blank: Vec<u8> = Vec.filled(w * h, 0)
-    Mtl.replace(s.solid, Region { origin: Origin {}, size: Extent { w, h } }, 0, blank, w)
-    .Some(s)
+    Mtl.replace(solid, Region { origin: Origin {}, size: Extent { w, h } }, 0, blank, w)
+    Sized { w, h, tw, th, film, level, solid, air, target, shown }
 }
 
 // ---- drawing ---------------------------------------------------------------------------------------
@@ -321,8 +331,8 @@ fn Sized.wipe(s: Sized, c: cocoa.Obj) needs { Mtl } {
     Mtl.end(b)
 }
 
-fn Metal.clear(mut m: Metal) needs { Mtl } {
-    m.pending.clear()
+/// Empties the film, the pool and the air.
+fn Metal.empty(m: Metal) needs { Mtl } {
     let c = Mtl.commands(m.queue)
     m.sized.wipe(c)
     let b = Mtl.blit(c)
@@ -332,10 +342,17 @@ fn Metal.clear(mut m: Metal) needs { Mtl } {
 }
 
 /// Changes the size, keeping the film where it is (top left).
-fn Metal.resize(mut m: Metal, w: u64, h: u64, tw: u64, th: u64) -> bool needs { cocoa.Objc, Mtl } {
+fn Metal.resize(mut m: Metal, w: u64, h: u64, tw: u64, th: u64) needs { cocoa.Objc, Mtl } fails { Refused } {
     let old = m.sized
-    if old.w == w && old.h == h && old.tw == tw && old.th == th { return true }
-    let .Some(new) = make_sized(m.device, w, h, tw, th) else { return false }
+    if old.w == w && old.h == h && old.tw == tw && old.th == th { return }
+    let all: Vec<cocoa.Obj> = []
+    let new = match try try_sized(m.device, w, h, tw, th, mut all) {
+        .Ok(s) => s
+        .Err(e) => {
+            cocoa.drop_all(all)
+            fail e
+        }
+    }
     let c = Mtl.commands(m.queue)
     new.wipe(c)
     let b = Mtl.blit(c)
@@ -345,37 +362,31 @@ fn Metal.resize(mut m: Metal, w: u64, h: u64, tw: u64, th: u64) -> bool needs { 
     Mtl.end(b)
     Mtl.commit(c)
     m.sized = new
-    m.letters.clear()
     // The commands hold on to what they use.
     old.drop()
-    true
 }
 
-/// Sends the new droplets and letters to the GPU.
-fn Metal.upload(mut m: Metal, c: cocoa.Obj) needs { cocoa.Objc, Mtl } {
-    if m.pending.is_empty() && m.letters.is_empty() { return }
+/// Puts new droplets in the ring, and new letters, if any, under the film.
+fn Metal.upload(mut m: Metal, c: cocoa.Obj, drops: [Drop], letters: [u8]) needs { cocoa.Objc, Mtl } {
+    if drops.is_empty() && letters.is_empty() { return }
     let b = Mtl.blit(c)
-    if !m.pending.is_empty() {
-        let all = m.pending.len()
-        let skip = if all > DROPS { all - DROPS } else { 0 }
-        let n = all - skip
-        let from = Mtl.new_drops(m.device, m.pending[skip..all], n * DROP_BYTES, SHARED)
+    let all = drops.len()
+    let skip = if all > DROPS { all - DROPS } else { 0 }
+    let n = all - skip
+    if n > 0 && Mtl.new_drops(m.device, drops[skip..all], n * DROP_BYTES, SHARED) is .Some(from) {
         let done: u64 = 0
-        while !from.is_nil() && done < n {
+        while done < n {
             let run = std.num.min(DROPS - m.next, n - done)
             Mtl.copy(b, from, done * DROP_BYTES, m.drops, m.next * DROP_BYTES, run * DROP_BYTES)
             m.next = (m.next + run) % DROPS
             done += run
         }
-        cocoa.drop(mut from)
-        m.pending.clear()
+        cocoa.drop(from)
     }
-    if !m.letters.is_empty() {
+    if !letters.is_empty() && Mtl.new_bytes(m.device, letters, letters.len(), SHARED) is .Some(from) {
         let s = m.sized
-        let from = Mtl.new_bytes(m.device, m.letters, m.letters.len(), SHARED)
-        if !from.is_nil() { Mtl.copy_in(b, from, 0, s.w, s.w * s.h, Extent { w: s.w, h: s.h }, s.solid, 0, 0, Origin {}) }
-        cocoa.drop(mut from)
-        m.letters.clear()
+        Mtl.copy_in(b, from, 0, s.w, s.w * s.h, Extent { w: s.w, h: s.h }, s.solid, 0, 0, Origin {})
+        cocoa.drop(from)
     }
     Mtl.end(b)
 }
@@ -401,10 +412,9 @@ fn Metal.paint(m: Metal, c: cocoa.Obj, texture: cocoa.Obj, load: u64, pipe: u64,
 }
 
 /// Moves the film on by `substeps` and draws the result into the next target.
-fn Metal.frame(mut m: Metal, params: Params, substeps: u32) -> bool needs { cocoa.Objc, Mtl } {
+fn Metal.frame(mut m: Metal, drops: [Drop], letters: [u8], params: Params, substeps: u32) needs { cocoa.Objc, Mtl } {
     let c = Mtl.commands(m.queue)
-    if c.is_nil() { return false }
-    m.upload(c)
+    m.upload(c, drops, letters)
     let k = Mtl.compute(c)
     Mtl.use_compute(k, m.kernels[0])
     Mtl.set_params(k, params, PARAMS_BYTES, 0)
@@ -433,46 +443,43 @@ fn Metal.frame(mut m: Metal, params: Params, substeps: u32) -> bool needs { coco
     let turn = m.sized.turn
     m.paint(c, m.sized.target[turn], CLEAR, SHADE, params)
     Mtl.commit(c)
-    cocoa.drop(mut m.sized.run[turn])
-    m.sized.run[turn] = cocoa.keep(c)
+    if m.sized.run[turn] is .Some(old) { cocoa.drop(old) }
+    m.sized.run[turn] = .Some(cocoa.keep(c))
     m.sized.turn = (turn + 1) % TARGETS
-    true
 }
 
 // ---- the result ------------------------------------------------------------------------------------
 
-/// The newest target the GPU has finished, for the window; nil before the first.
-fn Metal.ready(m: Metal) -> cocoa.Obj needs { Mtl } {
+/// The newest target the GPU has finished, for the window.
+fn Metal.ready(m: Metal) -> Option<cocoa.Obj> needs { Mtl } {
     let s = m.sized
     for back in 1..(TARGETS + 1) {
         let i = (s.turn + TARGETS - back) % TARGETS
-        if !s.run[i].is_nil() && Mtl.status(s.run[i]) == COMPLETED { return s.shown[i] }
+        if s.run[i] is .Some(c) && Mtl.status(c) == COMPLETED { return .Some(s.shown[i]) }
     }
-    cocoa.nil()
+    .None
 }
 
-/// What the GPU said of the last frame it refused.
+/// What the GPU said of the last frame, if it refused it.
 fn Metal.problem(m: Metal) -> Option<str> needs { cocoa.Objc, Mtl } {
-    let last = m.sized.run[m.sized.latest()]
-    if last.is_nil() || Mtl.status(last) != FAILED { return .None }
+    let .Some(last) = m.sized.run[m.sized.latest()] else { return .None }
+    if Mtl.status(last) != FAILED { return .None }
     .Some("gpu: ${cocoa.why(Mtl.error_of(last))}")
 }
 
-/// The last frame as RGBA8 texels. Waits for the GPU.
-fn Metal.read(m: Metal) -> Option<Vec<u8>> needs { cocoa.Objc, Mtl } {
+/// The last frame as RGBA8 texels; none before the first. Waits for the GPU.
+fn Metal.read(m: Metal) -> Vec<u8> needs { cocoa.Objc, Mtl } {
     let s = m.sized
     let from = s.latest()
-    if s.run[from].is_nil() { return .None }
+    if s.run[from] is .None { return [] }
     let row = s.tw * 4
-    let to = Mtl.new_buffer(m.device, row * s.th, SHARED)
-    if to.is_nil() { return .None }
-    defer cocoa.Objc.release(to)
+    let .Some(to) = Mtl.new_buffer(m.device, row * s.th, SHARED) else { return [] }
+    let _ = cocoa.Objc.autorelease(to)
     let c = Mtl.commands(m.queue)
     let b = Mtl.blit(c)
     Mtl.copy_out(b, s.target[from], 0, 0, Origin {}, Extent { w: s.tw, h: s.th }, to, 0, row, row * s.th)
     Mtl.end(b)
     Mtl.commit(c)
     Mtl.wait(c)
-    if Mtl.status(c) != COMPLETED { return .None }
-    .Some(cocoa.bytes(Mtl.contents(to), row * s.th))
+    if Mtl.status(c) == COMPLETED { cocoa.bytes(.Some(Mtl.contents(to)), row * s.th) } else { [] }
 }

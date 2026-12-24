@@ -58,7 +58,10 @@ pub struct Sim {
     pub open: bool = false
     /// Why the last operation that failed did.
     pub problem: str = ""
-    metal: Metal = Metal {}
+    metal: Option<Metal> = .None
+    /// For the next frame, on Metal.
+    pending: Vec<Drop> = []
+    letters: Vec<u8> = []
     wgpu: u64 = 0
 }
 
@@ -110,13 +113,11 @@ pub layer Host.Live: Host needs { cocoa.Objc, Mtl, Wgpu } {
     fn open(mut s: Sim, w: u32, h: u32, tw: u32, th: u32) -> bool {
         if !size_ok(w, h, tw, th) { return false }
         if std.os.target() is .MacOs {
-            let problem = cocoa.pooled({ => s.metal.open(w.to_u64(), h.to_u64(), tw.to_u64(), th.to_u64()) })
-            if problem is .Some(why) {
-                s.problem = why
-                cocoa.pooled({ => s.metal.close() })
-                return false
+            match cocoa.pooled({ => try make_metal(w.to_u64(), h.to_u64(), tw.to_u64(), th.to_u64()) }) {
+                .Ok(m) => s.metal = .Some(m)
+                .Err(e) => s.problem = e.why
             }
-            s.open = true
+            s.open = s.metal is .Some(_)
         }
         if std.os.target() is .Linux {
             s.wgpu = Wgpu.open(w, h, tw, th)
@@ -132,15 +133,27 @@ pub layer Host.Live: Host needs { cocoa.Objc, Mtl, Wgpu } {
 
     fn close(mut s: Sim) {
         if !s.open { return }
-        if std.os.target() is .MacOs { cocoa.pooled({ => s.metal.close() }) }
+        if std.os.target() is .MacOs && s.metal is .Some(m) {
+            cocoa.pooled({ => m.close() })
+            s.metal = .None
+            s.pending.clear()
+            s.letters.clear()
+        }
         if std.os.target() is .Linux { Wgpu.close(s.wgpu) }
         s.open = false
     }
 
     fn resize(mut s: Sim, w: u32, h: u32, tw: u32, th: u32) -> bool {
         if !s.open || !size_ok(w, h, tw, th) { return false }
-        if std.os.target() is .MacOs {
-            return cocoa.pooled({ => s.metal.resize(w.to_u64(), h.to_u64(), tw.to_u64(), th.to_u64()) })
+        if std.os.target() is .MacOs && s.metal is .Some(old) {
+            let m = old
+            if cocoa.pooled({ => try m.resize(w.to_u64(), h.to_u64(), tw.to_u64(), th.to_u64()) }) is .Err(e) {
+                s.problem = e.why
+                return false
+            }
+            s.metal = .Some(m)
+            s.letters.clear()
+            return true
         }
         if std.os.target() is .Linux { return Wgpu.resize(s.wgpu, w, h, tw, th) != 0 }
         false
@@ -148,16 +161,16 @@ pub layer Host.Live: Host needs { cocoa.Objc, Mtl, Wgpu } {
 
     fn emit(mut s: Sim, drops: [Drop]) {
         if !s.open { return }
-        if std.os.target() is .MacOs { for d in drops { s.metal.pending.push(d) } }
+        if std.os.target() is .MacOs { for d in drops { s.pending.push(d) } }
         if std.os.target() is .Linux { Wgpu.emit(s.wgpu, drops) }
     }
 
     fn mask(mut s: Sim, cover: [u8]) -> bool {
         if !s.open { return false }
-        if std.os.target() is .MacOs {
-            if cover.len != s.metal.sized.w * s.metal.sized.h { return false }
-            s.metal.letters.clear()
-            s.metal.letters.push_bytes(cover)
+        if std.os.target() is .MacOs && s.metal is .Some(m) {
+            if cover.len() != m.sized.w * m.sized.h { return false }
+            s.letters.clear()
+            s.letters.push_bytes(cover)
             return true
         }
         if std.os.target() is .Linux { return Wgpu.mask(s.wgpu, cover) != 0 }
@@ -166,15 +179,23 @@ pub layer Host.Live: Host needs { cocoa.Objc, Mtl, Wgpu } {
 
     fn clear(mut s: Sim) {
         if !s.open { return }
-        if std.os.target() is .MacOs { cocoa.pooled({ => s.metal.clear() }) }
+        if std.os.target() is .MacOs && s.metal is .Some(m) {
+            s.pending.clear()
+            cocoa.pooled({ => m.empty() })
+        }
         if std.os.target() is .Linux { Wgpu.clear(s.wgpu) }
     }
 
     fn frame(mut s: Sim, params: Params, substeps: u32) -> bool {
         if !s.open { return false }
-        if std.os.target() is .MacOs {
-            if cocoa.pooled({ => s.metal.problem() }) is .Some(why) { s.problem = why }
-            return cocoa.pooled({ => s.metal.frame(params, substeps) })
+        if std.os.target() is .MacOs && s.metal is .Some(old) {
+            let m = old
+            if cocoa.pooled({ => m.problem() }) is .Some(why) { s.problem = why }
+            cocoa.pooled({ => m.frame(s.pending, s.letters, params, substeps) })
+            s.metal = .Some(m)
+            s.pending.clear()
+            s.letters.clear()
+            return true
         }
         if std.os.target() is .Linux { return Wgpu.frame(s.wgpu, params, substeps) != 0 }
         false
@@ -182,19 +203,17 @@ pub layer Host.Live: Host needs { cocoa.Objc, Mtl, Wgpu } {
 
     fn texture(s: Sim) -> u64 {
         if !s.open { return 0 }
-        if std.os.target() is .MacOs { return s.metal.ready().address() }
+        if std.os.target() is .MacOs && s.metal is .Some(m) && m.ready() is .Some(t) { return t.address() }
         0
     }
 
     fn read(mut s: Sim, mut out: Vec<u8>) -> bool {
         if !s.open { return false }
-        if std.os.target() is .MacOs {
-            let picture = cocoa.pooled({ => s.metal.read() })
-            if picture is .Some(p) && p.len() == out.len() {
-                out = p
-                return true
-            }
-            return false
+        if std.os.target() is .MacOs && s.metal is .Some(m) {
+            let picture = cocoa.pooled({ => m.read() })
+            if picture.len() != out.len() || out.is_empty() { return false }
+            out = picture
+            return true
         }
         if std.os.target() is .Linux { return Wgpu.read(s.wgpu, mut out) != 0 }
         false

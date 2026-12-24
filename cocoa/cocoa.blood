@@ -1,14 +1,12 @@
 namespace cocoa
 
-/// An Objective-C object, or nil. Nothing counts references by itself: keep what a `new`, `alloc` or
-/// `copy` method answers until [[drop]]; [[keep]] anything else that outlives the [[pooled]] around it.
+/// An Objective-C object; one that may be nil is an `Option<Obj>`, and a nil anywhere else traps.
+/// Nothing counts references by itself: keep what a `new`, `alloc` or `copy` method answers until
+/// [[drop]]; [[keep]] anything else that outlives the [[pooled]] around it.
 @repr(transparent)
 @derive(Copy, Eq)
 pub struct Obj { priv raw: u64 }
 
-/// Messages to nil do nothing and answer nil or 0.
-pub fn nil() -> Obj { Obj { raw: 0 } }
-pub fn Obj.is_nil(o: Obj) -> bool { o.raw == 0 }
 /// The object's address, for an interface that takes a pointer as a number.
 pub fn Obj.address(o: Obj) -> u64 { o.raw }
 
@@ -26,16 +24,13 @@ pub extern service Objc {
     @objc("autorelease") fn autorelease(o: Obj) -> Obj;
     @objc("initWithBytes:length:encoding:") fn init_bytes(s: Obj, @ptr bytes: [u8], n: u64, encoding: u64) -> Obj;
     @objc("lengthOfBytesUsingEncoding:") fn byte_len(s: Obj, encoding: u64) -> u64;
-    @objc("UTF8String") fn utf8(s: Obj) -> Obj;
-    @objc("localizedDescription") fn description(error: Obj) -> Obj;
+    @objc("UTF8String") fn utf8(s: Obj) -> Option<Obj>;
+    @objc("localizedDescription") fn description(error: Obj) -> Option<Obj>;
 }
 
-pub fn keep(o: Obj) -> Obj needs { Objc } { if o.is_nil() { o } else { Objc.retain(o) } }
-
-pub fn drop(mut o: Obj) needs { Objc } {
-    if !o.is_nil() { Objc.release(o) }
-    o = nil()
-}
+pub fn keep(o: Obj) -> Obj needs { Objc } { Objc.retain(o) }
+pub fn drop(o: Obj) needs { Objc } { Objc.release(o) }
+pub fn drop_all(all: [Obj]) needs { Objc } { for o in all { Objc.release(o) } }
 
 /// Runs `f` in an autorelease pool.
 pub fn pooled<R>(f: || -> R) -> R needs { Objc } {
@@ -47,22 +42,26 @@ pub fn pooled<R>(f: || -> R) -> R needs { Objc } {
 /// An autoreleased NSString.
 pub fn string(s: view str) -> Obj needs { Objc } {
     let bytes = std.bytes.of_str(s)
+    // A `str` is always UTF-8, which is all this can refuse.
     Objc.autorelease(Objc.init_bytes(Objc.alloc(Objc.string_class()), bytes, bytes.len(), UTF8))
 }
 
 /// What an NSString says; "" for nil.
-pub fn text(s: Obj) -> str needs { Objc } {
-    let n = if s.is_nil() { 0 } else { Objc.byte_len(s, UTF8) }
-    if n == 0 { return "" }
-    std.text.from_utf8_lossy(bytes(Objc.utf8(s), n))
+pub fn text(s: Option<Obj>) -> str needs { Objc } {
+    let .Some(s) = s else { return "" }
+    std.text.from_utf8_lossy(bytes(Objc.utf8(s), Objc.byte_len(s, UTF8)))
 }
 
-/// Copies `n` bytes from an address Objective-C answered.
-pub fn bytes(from: Obj, n: u64) -> Vec<u8> needs { Objc } {
+/// Copies `n` bytes from an address Objective-C answered; none for nil.
+pub fn bytes(from: Option<Obj>, n: u64) -> Vec<u8> needs { Objc } {
+    let .Some(from) = from else { return [] }
     let out: Vec<u8> = Vec.filled(n, 0)
-    if n > 0 && !from.is_nil() { let _ = Objc.copy_out(mut out, from, n) }
+    if n > 0 { let _ = Objc.copy_out(mut out, from, n) }
     out
 }
 
 /// What went wrong, from an NSError.
-pub fn why(error: Obj) -> str needs { Objc } { text(Objc.description(error)) }
+pub fn why(error: Option<Obj>) -> str needs { Objc } {
+    let .Some(e) = error else { return "no reason given" }
+    text(Objc.description(e))
+}
