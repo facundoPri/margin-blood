@@ -177,7 +177,7 @@ test "save then load round-trips and creates dirs" {
             auto_size: true,
             theme: "Paper",
             notes_dir: .Some("/tmp/elsewhere/notes"),
-            blood: BloodSettings { enabled: false, intensity: 0.25, drips: false, heartbeat: false, reduce_motion: true, sound: true },
+            blood: BloodSettings { enabled: false, intensity: 0.25, drips: false, heartbeat: false, reduce_motion: true },
         }
         settings.save(PATH)?
         assert loaded(PATH) == settings
@@ -341,7 +341,7 @@ test "blood settings tolerate a missing, partial or broken object" {
         assert loaded(PATH).font_size == 14.0
         save_setting(PATH, Settings {}, .Blood)?
         assert on_disk(PATH, "blood")?
-            == r#"{"enabled":true,"intensity":0.6,"drips":true,"heartbeat":true,"reduce_motion":false,"sound":false}"#
+            == r#"{"enabled":true,"intensity":0.6,"drips":true,"heartbeat":true,"reduce_motion":false}"#
     }
 }
 
@@ -409,8 +409,7 @@ test "the file is written as the Rust edition writes it" {
     "intensity": 0.6,
     "drips": true,
     "heartbeat": true,
-    "reduce_motion": false,
-    "sound": false
+    "reduce_motion": false
   }
 }
 "#

@@ -108,7 +108,6 @@ pub struct BloodSettings {
     pub heartbeat: bool = true
     /// Splatter appears still, without motion.
     pub reduce_motion: bool = false
-    pub sound: bool = false
 }
 
 pub fn BloodSettings.to_value(blood: BloodSettings) -> std.json.Value {
@@ -118,7 +117,6 @@ pub fn BloodSettings.to_value(blood: BloodSettings) -> std.json.Value {
     o.push("drips", .Bool(blood.drips))
     o.push("heartbeat", .Bool(blood.heartbeat))
     o.push("reduce_motion", .Bool(blood.reduce_motion))
-    o.push("sound", .Bool(blood.sound))
     o.finish()
 }
 
@@ -134,7 +132,6 @@ pub fn BloodSettings.from_value(value: std.json.Value) -> BloodSettings fails { 
         drips: flag_or(value, "drips", d.drips),
         heartbeat: flag_or(value, "heartbeat", d.heartbeat),
         reduce_motion: flag_or(value, "reduce_motion", d.reduce_motion),
-        sound: flag_or(value, "sound", d.sound),
     }
 }
 

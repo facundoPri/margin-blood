@@ -78,8 +78,10 @@ priv fn App.paint_editor(a: App, mut p: Paper, skin: Skin, i: u64, dx: f32) need
     p.shift = dx
     p.plane()
     e.paint_under(mut p, skin)
-    e.paint(mut p, skin, hover)
+    // Pictures lie under the letters, and under a line being dragged over them.
     a.paint_photos(mut p, i)
+    p.plane()
+    e.paint(mut p, skin, hover)
     p.shift = 0.0
 }
 

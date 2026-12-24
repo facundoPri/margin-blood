@@ -1,0 +1,144 @@
+//! The app driven the way the loop drives it, on a real folder, with text of a fixed width.
+
+namespace margin
+
+/// Runs `body` on an app with one note holding `text`, laid out.
+priv fn with_note(text: str, body: |mut App| -> ()) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, notes.FileTimes, Ink } fails { std.sys.IoError } {
+    let tmp = std.r#test.TempDir.with_prefix("margin")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let root = tmp.path()
+    let store = notes.Store.open(std.path.join(root, "notes"))?
+    store.create(.None, text)?
+    let a = App.new(store, prefs.Settings {}, std.path.join(root, "settings.json"), prefs.UiState {}, std.path.join(root, "state.json"))?
+    a.settle()
+    body(mut a)
+}
+
+priv fn text(a: App) -> str { a.open[a.here()].editor.text() }
+
+priv const SHIFT_CMD: ui.Mods = ui.Mods { cmd: true, shift: true }
+
+priv fn chr(c: str) -> ui.KeyIn { .Char { ch: std.bytes.of_str(c)[0].to_u32() } }
+
+test "typing, saving and reading back" {
+    provide { std.os.Libc, std.sys.Host, notes.FileTimes.Live, Ink.Grid(0.5) } {
+        with_note("", { mut a =>
+            a.typed(.Note, "rent = 1200")
+            a.settle()
+            assert text(a) == "rent = 1200"
+            a.save_all()
+            assert (a.store.load(a.current) ?? "") == "rent = 1200"
+        })?
+    }
+}
+
+test "notes come and go, and a deleted one stays gone" {
+    provide { std.os.Libc, std.sys.Host, notes.FileTimes.Live, Ink.Grid(0.5) } {
+        with_note("first", { mut a =>
+            a.key(chr("n"), CMD)
+            a.typed(.Note, "second")
+            a.settle()
+            assert a.notes.len() == 2
+            assert text(a) == "second"
+            a.run(.DuplicateNote)
+            assert a.notes.len() == 3
+            a.key(.Backspace, SHIFT_CMD)
+            assert a.notes.len() == 2
+            for _ in 0..40 { a.tick(0.05) }
+            a.save_all()
+            a.relist()
+            assert a.notes.len() == 2
+        })?
+    }
+}
+
+test "deleting the only note leaves an empty one" {
+    provide { std.os.Libc, std.sys.Host, notes.FileTimes.Live, Ink.Grid(0.5) } {
+        with_note("alone", { mut a =>
+            a.run(.DeleteNote)
+            assert a.notes.len() == 1
+            assert text(a) == ""
+        })?
+    }
+}
+
+test "blood mode turns off, and stays off in the file" {
+    provide { std.os.Libc, std.sys.Host, notes.FileTimes.Live, Ink.Grid(0.5) } {
+        with_note("1 - 2", { mut a =>
+            assert a.bloody()
+            a.run(.ToggleBlood)
+            assert !a.bloody()
+            let problems: Vec<str> = []
+            let kept = prefs.Settings.load(a.settings_file, mut problems)
+            assert !kept.blood.enabled
+            assert problems.is_empty()
+            a.run(.ToggleBlood)
+            assert a.bloody()
+        })?
+    }
+}
+
+test "escape closes a panel first, then hides the note" {
+    provide { std.os.Libc, std.sys.Host, notes.FileTimes.Live, Ink.Grid(0.5) } {
+        with_note("x", { mut a =>
+            a.key(chr("k"), CMD)
+            assert a.panel == .Some(Win.Actions)
+            a.sheet_key(.Actions, .Escape, ui.Mods {})
+            assert a.panel is .None
+            assert a.visible
+            a.key(.Escape, ui.Mods {})
+            assert !a.visible
+            a.show()
+            assert a.visible
+        })?
+    }
+}
+
+test "the browser finds a note by its text and opens it" {
+    provide { std.os.Libc, std.sys.Host, notes.FileTimes.Live, Ink.Grid(0.5) } {
+        with_note("groceries\nmilk", { mut a =>
+            a.run(.NewNote)
+            a.typed(.Note, "taxes")
+            a.save_all()
+            a.run(.ToggleSwitcher)
+            a.typed(.Browser, "milk")
+            assert a.picker.entries.len() == 1
+            a.sheet_key(.Browser, .Enter, ui.Mods {})
+            a.settle()
+            assert text(a) == "groceries\nmilk"
+        })?
+    }
+}
+
+test "a shortcut the system refuses is not kept" {
+    provide { std.os.Libc, std.sys.Host, notes.FileTimes.Live, Ink.Grid(0.5) } {
+        with_note("x", { mut a =>
+            let before = a.settings.hotkey.clone()
+            a.hotkey_set("ctrl+cmd+KeyM", .Some("taken"))
+            assert a.settings.hotkey == before
+            assert a.setup.hotkey_error == "taken"
+            a.hotkey_set("ctrl+cmd+KeyM", .None)
+            assert a.settings.hotkey == "ctrl+cmd+KeyM"
+            assert a.hotkey_live
+        })?
+    }
+}
+
+test "with motion reduced nothing moves" {
+    provide { std.os.Libc, std.sys.Host, notes.FileTimes.Live, Ink.Grid(0.5) } {
+        with_note("x", { mut a =>
+            let blood = a.settings.blood.clone()
+            blood.reduce_motion = true
+            a.set_blood(blood)
+            assert !a.moving()
+            a.run(.NewNote)
+            a.run(.PreviousNote)
+            assert a.leaving is .None
+        })?
+    }
+}
+
+test "a script of cues" {
+    let cues = read_cues("size 500 380\n\n# a comment\nkey cmd-k\ntype a\\nb\nwait 0.2\n")
+    assert cues.len() == 4
+}

@@ -426,7 +426,9 @@ priv fn Stage.play(mut s: Stage, dt: f32, mut r: ui.app.Runner<Win, Msg>) needs 
     s.rest -= dt
     if s.rest > 0.0 || s.focus is .Some(_) { return }
     if s.cue >= s.cues.len() {
-        s.quit = true
+        // The last picture is written with the next frame.
+        s.quit = s.cue > s.cues.len()
+        s.cue += 1
         return
     }
     let cue = s.cues[s.cue].clone()

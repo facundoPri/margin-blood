@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # The installer checks the toolchain it downloads against the release's SHA256SUMS.
+  BLOOD_INSTALLER: https://raw.githubusercontent.com/anomalyco/blood/37743b769c9addf5c6ed0357caede6d6e8979992/tools/install/install.sh
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_CC: ${{ github.workspace }}/scripts/cc-linux.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo scripts/setup-linux.sh
+      - run: |
+          curl -fsSL -o "$RUNNER_TEMP/install.sh" "$BLOOD_INSTALLER"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.21
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood test
+      - run: blood build margin -o margin-blood
+      - run: MARGIN_HOME="$RUNNER_TEMP/home" ./margin-blood --stage scripts/cues/clean.cue
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: linux-pictures
+          path: docs/screenshots/
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          curl -fsSL -o "$RUNNER_TEMP/install.sh" "$BLOOD_INSTALLER"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.21
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: scripts/bundle.sh
+      - run: blood test
+      - name: Play the scripts without a screen
+        run: |
+          app="dist/Margin Blood.app/Contents/MacOS/margin-blood"
+          for cue in note clean; do MARGIN_HOME="$RUNNER_TEMP/$cue" "$app" --stage "scripts/cues/$cue.cue"; done
+      - name: Open it for real
+        if: always()
+        run: |
+          MARGIN_HOME="$RUNNER_TEMP/real" "dist/Margin Blood.app/Contents/MacOS/margin-blood" > "$RUNNER_TEMP/real.log" 2>&1 &
+          pid=$!
+          sleep 8
+          screencapture -x docs/screenshots/real.png || true
+          if kill -0 $pid; then kill $pid; else echo "it quit by itself"; cat "$RUNNER_TEMP/real.log"; exit 1; fi
+          cat "$RUNNER_TEMP/real.log"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ matrix.os }}
+          path: |
+            docs/screenshots/
+            dist/*.zip
